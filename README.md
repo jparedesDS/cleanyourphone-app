@@ -68,8 +68,11 @@ can differ by region, carrier or update.
 
 ## What it does
 
-- **Wi-Fi or USB.** Pair Android 11+ over Wireless debugging, or use a data cable. The app finds the
-  phone, checks the build and keeps one transport for the session.
+- **Scan, type a code, or plug in.** The connect step offers a QR code first (Android 11+): open
+  Wireless debugging on the phone, choose "Pair device with QR code" and scan the QR shown in the
+  app window. If you cannot scan, type the six-digit pairing code instead. Or use a data cable; if
+  USB does not work, the app says in plain words why (debugging off, prompt not accepted, cable).
+  A Stop button cancels a pairing in progress. The app keeps one transport for the session.
 - **Exact profile check.** Shows model, Android version, build, battery, profile and whether the
   build is auto-applicable.
 - **Mandatory backup.** Package list, roles, settings and `getprop` before the first change.

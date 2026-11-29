@@ -68,8 +68,12 @@ los paquetes pueden cambiar según región, operadora o actualización.
 
 ## Qué hace
 
-- **Wi-Fi o USB.** Empareja con Depuración inalámbrica en Android 11 o posterior, o usa un cable de
-  datos. La app encuentra el móvil, comprueba la build y mantiene un solo transporte para la sesión.
+- **Escanea, escribe un código o conecta el cable.** El paso de conexión ofrece primero un código QR
+  (Android 11 o posterior): abre Depuración inalámbrica en el móvil, elige "Vincular dispositivo con
+  código QR" y escanea el QR que aparece en la ventana de la app. Si no puedes escanear, escribe el
+  código de seis dígitos. O usa un cable de datos; si el USB no funciona, la app explica con palabras
+  sencillas el motivo (depuración desactivada, aviso sin aceptar, cable). El botón Detener cancela un
+  emparejamiento en curso. La app mantiene un solo transporte para la sesión.
 - **Comprobación exacta del perfil.** Enseña modelo, versión de Android, build, batería, perfil y si
   la build se puede aplicar automáticamente.
 - **Backup obligatorio.** Lista de paquetes, roles, ajustes y `getprop` antes del primer cambio.
