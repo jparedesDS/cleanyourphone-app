@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from typing import Any
@@ -207,6 +208,48 @@ def _dns(rest: list[str]) -> int:
     return 2
 
 
+def _connect_script() -> list[str]:
+    """The NDJSON lines to emit: `$FAKE_CLI_CONNECT_SCRIPT` is a file path or the text itself."""
+    script = os.environ.get("FAKE_CLI_CONNECT_SCRIPT", "")
+    try:
+        if script and os.path.isfile(script):
+            with open(script, encoding="utf-8") as handle:
+                script = handle.read()
+    except (OSError, ValueError):
+        pass
+    return script.splitlines()
+
+
+def _connect() -> int:
+    """Stream the scripted events one line at a time, like `--json connect`.
+
+    `FAKE_CLI_CONNECT_DELAY` is the pause after each line (default 0.02 s),
+    `FAKE_CLI_CONNECT_STDERR_BYTES` floods stderr first (to prove the client
+    drains it) and `FAKE_CLI_CONNECT_HOLD` keeps the process alive after the
+    last line, like a CLI still waiting for the phone. `FAKE_CLI_CONNECT_ORPHAN`
+    leaves a child running for that many seconds that holds stdout open after
+    this process exits.
+    """
+    flood = int(os.environ.get("FAKE_CLI_CONNECT_STDERR_BYTES", "0") or "0")
+    if flood:
+        sys.stderr.write("e" * flood + "\n")
+        sys.stderr.flush()
+    delay = float(os.environ.get("FAKE_CLI_CONNECT_DELAY", "0.02") or "0")
+    for line in _connect_script():
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+        time.sleep(delay)
+    hold = float(os.environ.get("FAKE_CLI_CONNECT_HOLD", "0") or "0")
+    if hold:
+        time.sleep(hold)
+    orphan = os.environ.get("FAKE_CLI_CONNECT_ORPHAN", "")
+    if orphan:
+        subprocess.Popen(
+            [sys.executable, "-c", f"import time; time.sleep({float(orphan)})"]
+        )
+    return _exit_code("CONNECT")
+
+
 def _bench(rest: list[str]) -> int:
     subcommand = rest[0] if rest else ""
 
@@ -307,6 +350,9 @@ def main(argv: list[str]) -> int:
 
     if command == "bench":
         return _bench(rest)
+
+    if command == "connect":
+        return _connect()
 
     if command == "backup":
         print("Backup written to C:/fake/backup/session")

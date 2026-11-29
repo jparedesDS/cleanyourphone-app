@@ -1,6 +1,14 @@
+import dataclasses
+
 import pytest
 
-from cleanyourphone_app.domain.models import PlanData, PlanRow, ProbeData
+from cleanyourphone_app.domain.models import (
+    CONNECT_EVENTS,
+    ConnectEvent,
+    PlanData,
+    PlanRow,
+    ProbeData,
+)
 
 
 def test_probe_from_dict_reads_the_cli_shape():
@@ -263,3 +271,182 @@ def test_plan_row_never_turns_null_text_into_the_string_none():
     )
     assert row.why == ""
     assert row.breaks == ""
+
+
+PAIRING_PAYLOAD = "WIFI:T:ADB;S:cyp-AbCd1234;P:s3cretPwd9;;"
+
+
+def _grid(size=21):
+    return [[(x + y) % 2 for x in range(size)] for y in range(size)]
+
+
+def _event(code="waiting_scan", **extra):
+    return {"event": code, "message": "A message.", "next": "", **extra}
+
+
+def test_connect_events_are_exactly_the_contract_codes():
+    assert CONNECT_EVENTS == {
+        "adb_missing",
+        "adb_too_old",
+        "multiple_devices",
+        "choose_method",
+        "connected",
+        "qr",
+        "waiting_scan",
+        "paired",
+        "mdns_unavailable",
+        "pair_failed",
+        "connect_failed",
+        "usb_waiting",
+        "usb_unauthorized",
+        "usb_offline",
+        "usb_no_permission",
+        "usb_debugging_off",
+        "usb_driver_missing",
+        "usb_not_seen",
+        "code_waiting",
+        "code_invalid",
+        "timeout",
+        "interrupted",
+    }
+
+
+def test_connect_event_reads_a_plain_event():
+    event = ConnectEvent.from_dict(
+        {"event": "usb_unauthorized", "message": "Allow it.", "next": "Tap Allow."}
+    )
+    assert event.event == "usb_unauthorized"
+    assert event.message == "Allow it."
+    assert event.next == "Tap Allow."
+    assert event.serial is None
+    assert event.transport is None
+    assert event.model is None
+    assert event.modules is None
+    assert event.devices == ()
+
+
+def test_connect_event_reads_the_connected_fields():
+    event = ConnectEvent.from_dict(
+        _event(
+            "connected", serial="192.0.2.20:5555", transport="wifi", model="Pixel_8"
+        )
+    )
+    assert event.serial == "192.0.2.20:5555"
+    assert event.transport == "wifi"
+    assert event.model == "Pixel_8"
+
+
+def test_connect_event_treats_a_missing_next_as_empty_text():
+    event = ConnectEvent.from_dict({"event": "paired", "message": "Paired."})
+    assert event.next == ""
+
+
+def test_connect_event_keeps_the_qr_modules_as_nested_tuples():
+    event = ConnectEvent.from_dict(
+        _event("qr", payload=PAIRING_PAYLOAD, modules=_grid(21), page=None)
+    )
+    assert isinstance(event.modules, tuple)
+    assert len(event.modules) == 21
+    assert all(isinstance(row, tuple) and len(row) == 21 for row in event.modules)
+    assert event.modules[0][:3] == (0, 1, 0)
+
+
+def test_connect_event_drops_the_pairing_payload():
+    event = ConnectEvent.from_dict(
+        _event("qr", payload=PAIRING_PAYLOAD, modules=_grid(), page="C:/x/connect.html")
+    )
+    assert not hasattr(event, "payload")
+    assert "payload" not in {field.name for field in dataclasses.fields(event)}
+    assert "s3cretPwd9" not in repr(event)
+    assert "s3cretPwd9" not in repr(dataclasses.asdict(event))
+
+
+def test_connect_event_reads_the_device_choices():
+    devices = [
+        {"serial": "R5CT1", "model": "Pixel_8", "transport": "usb"},
+        {"serial": "192.0.2.20:5555", "model": "SM_S918B", "transport": "wifi"},
+    ]
+    event = ConnectEvent.from_dict(_event("multiple_devices", devices=devices))
+    assert event.devices == tuple(devices)
+    assert all(isinstance(device, dict) for device in event.devices)
+
+
+def test_connect_event_is_frozen():
+    event = ConnectEvent.from_dict(_event())
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        event.event = "paired"
+
+
+@pytest.mark.parametrize("code", sorted(CONNECT_EVENTS))
+def test_connect_event_accepts_every_contract_code(code):
+    assert ConnectEvent.from_dict(_event(code)).event == code
+
+
+@pytest.mark.parametrize("code", ["", "nope", "QR", "adb_missing ", None, 7])
+def test_connect_event_rejects_an_unknown_event_code(code):
+    with pytest.raises(ValueError):
+        ConnectEvent.from_dict(_event(code))
+
+
+def test_connect_event_rejects_a_missing_event_or_message():
+    with pytest.raises(ValueError):
+        ConnectEvent.from_dict({"message": "No event.", "next": ""})
+    with pytest.raises(ValueError):
+        ConnectEvent.from_dict({"event": "paired", "next": ""})
+
+
+@pytest.mark.parametrize("payload", [None, [], "paired", 3, [_event()]])
+def test_connect_event_rejects_a_non_object(payload):
+    with pytest.raises(ValueError):
+        ConnectEvent.from_dict(payload)
+
+
+@pytest.mark.parametrize(
+    "modules",
+    [
+        [[0, 1, 0], [1, 0, 1]],  # not square: 2 rows of 3
+        [[0, 1], [1, 0], [0, 0]],  # not square: 3 rows of 2
+        [[0, 1, 0], [1, 0], [0, 0, 1]],  # ragged
+        [],  # empty
+        [[]],  # 1 row of 0 columns
+        "0101",  # not a list
+        [[0, 2], [1, 0]],  # not 0/1
+        [[0, "1"], [1, 0]],  # a string is not a module
+        [[0, True], [1, 0]],  # a bool is not a module
+        [[0, 1.0], [1, 0]],  # a float is not a module
+        [[0, None], [1, 0]],
+        [0, 1],  # rows must be lists
+    ],
+)
+def test_connect_event_rejects_bad_modules(modules):
+    with pytest.raises(ValueError):
+        ConnectEvent.from_dict(_event("qr", payload=PAIRING_PAYLOAD, modules=modules))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"serial": 5},
+        {"transport": ["usb"]},
+        {"model": 1.5},
+        {"devices": "R5CT1"},
+        {"devices": ["R5CT1"]},
+        {"devices": [{"model": "Pixel_8", "transport": "usb"}]},
+    ],
+)
+def test_connect_event_rejects_badly_typed_fields(extra):
+    with pytest.raises(ValueError):
+        ConnectEvent.from_dict(_event("connected", **extra))
+
+
+def test_connect_event_errors_never_echo_the_line():
+    for payload in (
+        _event("qr", payload=PAIRING_PAYLOAD, modules=[[0, 1], [1]]),
+        _event("qr", payload=PAIRING_PAYLOAD, modules=[[0, 7], [1, 0]]),
+        _event("s3cretPwd9", payload=PAIRING_PAYLOAD),
+        {"event": "paired", "message": PAIRING_PAYLOAD, "serial": 9},
+    ):
+        with pytest.raises(ValueError) as caught:
+            ConnectEvent.from_dict(payload)
+        assert "s3cretPwd9" not in str(caught.value)
+        assert "WIFI" not in str(caught.value)

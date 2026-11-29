@@ -8,19 +8,34 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import IO, Any, Literal, TypeVar
 
-from cleanyourphone_app.domain.models import PlanData, ProbeData
+from cleanyourphone_app.domain.models import ConnectEvent, PlanData, ProbeData
 
 _T = TypeVar("_T")
 _STDERR_TAIL = 500
 # The app is a windowed executable, so a console-subsystem sidecar would spawn
 # a fresh console window for every call without this flag.
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+# Streaming calls (`connect`) poll `cancel` this often while the sidecar is quiet.
+_POLL_SECONDS = 0.05
+# After the process exits, how long to wait for its stdout to close.
+_PIPE_GRACE = 2.0
+_REAP_SECONDS = 5.0
+_JOIN_SECONDS = 2.0
+_READ_CHUNK = 4096
+_STDERR_KEEP = 4 * _STDERR_TAIL
+_END = object()
+# `connect` exits 0 connected, 2 needs the person, 130 interrupted; nothing else is expected.
+_CONNECT_EXIT_CODES = (0, 2, 130)
 
 
 @dataclass(frozen=True)
@@ -269,6 +284,122 @@ def _bench_list_payload(payload: Any) -> list[str]:
     return paths
 
 
+@dataclass(frozen=True)
+class _StreamEnd:
+    """How one streamed sidecar run ended."""
+
+    returncode: int
+    stderr: str
+    cancelled: bool = False
+
+
+class _StderrTail:
+    """Drains a pipe to its end, keeping only the last few kilobytes.
+
+    A sidecar that writes more than the OS pipe buffer to stderr would block
+    forever if nobody read it, so this runs on its own thread for the whole
+    life of the process.
+    """
+
+    def __init__(self) -> None:
+        self._text = ""
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    def pump(self, stream: IO[str]) -> None:
+        try:
+            for chunk in iter(lambda: stream.readline(_READ_CHUNK), ""):
+                self._text = (self._text + chunk)[-_STDERR_KEEP:]
+        except (OSError, ValueError):  # the pipe was closed under us
+            pass
+
+
+def _pump_lines(stream: IO[str], lines: queue.Queue) -> None:
+    """Move stdout lines onto a queue so the caller can keep checking `cancel`."""
+    try:
+        for line in stream:
+            lines.put(line)
+    except (OSError, ValueError):  # the pipe was closed under us
+        pass
+    finally:
+        lines.put(_END)
+
+
+def _kill(process: subprocess.Popen) -> None:
+    """Stop the sidecar for good: kill, then wait so it is reaped."""
+    try:
+        process.kill()
+    except OSError:  # already gone
+        pass
+    try:
+        process.wait(timeout=_REAP_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _drain(
+    process: subprocess.Popen,
+    lines: queue.Queue,
+    on_line: Callable[[str], None],
+    cancel: threading.Event,
+    deadline: float,
+) -> str:
+    """Deliver stdout lines until the process ends: ``exited``, ``cancelled`` or ``timeout``."""
+    eof = False
+    exited_at: float | None = None
+    while True:
+        if cancel.is_set():
+            return "cancelled"
+        now = time.monotonic()
+        if now >= deadline:
+            return "timeout"
+        if eof:
+            if process.poll() is not None:
+                return "exited"
+            cancel.wait(_POLL_SECONDS)
+            continue
+        try:
+            line = lines.get(timeout=_POLL_SECONDS)
+        except queue.Empty:
+            line = None
+        if line is _END:
+            eof = True
+        elif line is not None:
+            on_line(line.rstrip("\r\n"))
+            continue
+        if process.poll() is not None:
+            # Exited, but stdout is still open: something it started holds the
+            # pipe. Give the last lines a moment, then stop waiting for it.
+            if exited_at is None:
+                exited_at = now
+            elif now - exited_at >= _PIPE_GRACE:
+                return "exited"
+
+
+def _connect_event(line: str, number: int, args: Sequence[str]) -> ConnectEvent:
+    """Parse one `connect` line. Errors name the line number, never its content:
+    the `qr` line carries the pairing password."""
+    problem = ""
+    event: ConnectEvent | None = None
+    try:
+        event = ConnectEvent.from_dict(json.loads(line))
+    except json.JSONDecodeError:
+        problem = "it is not valid JSON"
+    except RecursionError:
+        problem = "it is nested too deeply"
+    except (TypeError, ValueError, KeyError, IndexError) as exc:
+        problem = str(exc)
+    # Raised outside the handlers so the error carries no traceback context
+    # (a JSONDecodeError keeps the whole line in `.doc`).
+    if event is None:
+        raise CliProtocolError(
+            f"`{_command_text(args)}` sent an invalid event on line {number}: {problem}"
+        )
+    return event
+
+
 class CliClient:
     """Starts the CLI with a fixed, app-owned environment.
 
@@ -341,9 +472,7 @@ class CliClient:
         A non-zero exit code is returned to the caller, not raised: write
         commands such as ``disable`` fail in ways the UI has to inspect.
         """
-        argv = tuple(str(arg) for arg in args)
-        if self._serial is not None and argv[:1] != ("--version",):
-            argv = ("--serial", self._serial, *argv)
+        argv = self._argv(args)
         try:
             completed = subprocess.run(
                 [*self._command, *argv],
@@ -368,6 +497,129 @@ class CliClient:
             returncode=completed.returncode,
             stdout=completed.stdout or "",
             stderr=completed.stderr or "",
+        )
+
+    def _argv(self, args: Sequence[str]) -> tuple[str, ...]:
+        """The exact argv for one call: the pinned serial goes first."""
+        argv = tuple(str(arg) for arg in args)
+        if self._serial is not None and argv[:1] != ("--version",):
+            argv = ("--serial", self._serial, *argv)
+        return argv
+
+    def _run_stream(
+        self,
+        argv: tuple[str, ...],
+        on_line: Callable[[str], None],
+        cancel: threading.Event,
+        timeout: float,
+    ) -> _StreamEnd:
+        if cancel.is_set():
+            return _StreamEnd(returncode=-1, stderr="", cancelled=True)
+        try:
+            process = subprocess.Popen(
+                [*self._command, *argv],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=self._env,
+                creationflags=_NO_WINDOW,
+            )
+        except OSError as exc:
+            raise CliError(f"could not run `{_command_text(argv)}`: {exc}") from exc
+
+        lines: queue.Queue = queue.Queue()
+        tail = _StderrTail()
+        readers = (
+            threading.Thread(
+                target=_pump_lines, args=(process.stdout, lines), daemon=True
+            ),
+            threading.Thread(target=tail.pump, args=(process.stderr,), daemon=True),
+        )
+        for reader in readers:
+            reader.start()
+
+        state = "failed"
+        try:
+            state = _drain(process, lines, on_line, cancel, time.monotonic() + timeout)
+        finally:
+            # Anything but a clean exit (cancel, timeout, an error raised by
+            # `on_line`, Ctrl+C) must not leave the sidecar running.
+            if state != "exited":
+                _kill(process)
+            join_until = time.monotonic() + _JOIN_SECONDS
+            for reader in readers:
+                reader.join(timeout=max(0.0, join_until - time.monotonic()))
+            # Closing a pipe a thread is still blocked on can deadlock; only
+            # close the ones whose reader finished.
+            for pipe, reader in ((process.stdout, readers[0]), (process.stderr, readers[1])):
+                if pipe is not None and not reader.is_alive():
+                    pipe.close()
+
+        if state == "cancelled":
+            return _StreamEnd(returncode=-1, stderr=tail.text, cancelled=True)
+        if state == "timeout":
+            raise CliError(
+                f"`{_command_text(argv)}` timed out after {timeout:g} seconds; "
+                f"stderr: {_tail(tail.text)}"
+            )
+        return _StreamEnd(returncode=process.returncode, stderr=tail.text)
+
+    def stream(
+        self,
+        args: Sequence[str],
+        on_line: Callable[[str], None],
+        cancel: threading.Event,
+        timeout: float,
+    ) -> int:
+        """Run one sidecar command and hand each stdout line to ``on_line``.
+
+        Blocks until the process ends, so run it on a worker thread; ``on_line``
+        is called on the calling thread, line by line, as the lines arrive.
+        Setting ``cancel`` (from any thread) kills the sidecar and returns
+        ``-1``. Exceeding ``timeout`` seconds kills it and raises ``CliError``.
+        Otherwise the process exit code is returned, never raised.
+        """
+        argv = self._argv(args)
+        return self._run_stream(argv, on_line, cancel, timeout).returncode
+
+    def connect(
+        self,
+        method: Literal["qr", "usb"],
+        on_event: Callable[[ConnectEvent], None],
+        cancel: threading.Event,
+        timeout: float = 135,
+    ) -> int:
+        """Pair or diagnose a phone, delivering each ``ConnectEvent`` as it happens.
+
+        Runs ``--json connect --<method> --no-browser --timeout 90``. The CLI's
+        own deadline is 90 s but a pairing that lands at the deadline gets a
+        15 s grace to connect plus up to one 1.5 s poll, about 120 s in all, so
+        the default ``timeout`` of 135 s is the app's backstop, not the limit.
+
+        Returns the CLI exit code (``0`` connected, ``2`` needs the person,
+        ``130`` interrupted) or ``-1`` when ``cancel`` was set. Any other exit
+        code, a malformed line or a timeout raises ``CliError``. The pairing
+        password in the ``qr`` line is never kept, logged or put in an error.
+        """
+        if method not in ("qr", "usb"):
+            raise ValueError("method must be 'qr' or 'usb'")
+        args = ("--json", "connect", f"--{method}", "--no-browser", "--timeout", "90")
+        line_number = 0
+
+        def on_line(line: str) -> None:
+            nonlocal line_number
+            line_number += 1
+            if line.strip():
+                on_event(_connect_event(line, line_number, args))
+
+        end = self._run_stream(self._argv(args), on_line, cancel, timeout)
+        if end.cancelled or end.returncode in _CONNECT_EXIT_CODES:
+            return end.returncode
+        raise CliProtocolError(
+            _message(args, f"exited with {end.returncode}", end.stderr)
         )
 
     def _read_json(

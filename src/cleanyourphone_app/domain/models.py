@@ -196,3 +196,116 @@ class PlanData:
             auto_apply=_required_bool(payload, "auto_apply", "plan.auto_apply"),
             rows=tuple(PlanRow.from_dict(row) for row in rows_value),
         )
+
+
+# The event codes `cleanyourphone --json connect` can emit. This list is the
+# contract shared by the CLI, the skill and the app: an unknown code means the
+# sidecar and the app disagree, so it is rejected instead of guessed at.
+CONNECT_EVENTS: frozenset[str] = frozenset(
+    {
+        "adb_missing",
+        "adb_too_old",
+        "multiple_devices",
+        "choose_method",
+        "connected",
+        "qr",
+        "waiting_scan",
+        "paired",
+        "mdns_unavailable",
+        "pair_failed",
+        "connect_failed",
+        "usb_waiting",
+        "usb_unauthorized",
+        "usb_offline",
+        "usb_no_permission",
+        "usb_debugging_off",
+        "usb_driver_missing",
+        "usb_not_seen",
+        "code_waiting",
+        "code_invalid",
+        "timeout",
+        "interrupted",
+    }
+)
+
+
+def _optional_text(payload: Mapping[str, Any], key: str, label: str) -> str | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be a string or null")
+    return value
+
+
+def _qr_modules(value: Any) -> tuple[tuple[int, ...], ...] | None:
+    """Validate the QR matrix: a non-empty square grid of 0/1 integers."""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("connect event modules must be a non-empty list of rows")
+    size = len(value)
+    rows: list[tuple[int, ...]] = []
+    for row in value:
+        if not isinstance(row, (list, tuple)) or len(row) != size:
+            raise ValueError("connect event modules must be a square grid")
+        for cell in row:
+            if isinstance(cell, bool) or not isinstance(cell, int) or cell not in (0, 1):
+                raise ValueError("connect event modules may only contain 0 and 1")
+        rows.append(tuple(row))
+    return tuple(rows)
+
+
+def _connect_devices(value: Any) -> tuple[dict, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("connect event devices must be a list")
+    devices: list[dict] = []
+    for index, item in enumerate(value):
+        device = _mapping(item, f"connect event devices[{index}]")
+        _text(device, "serial", f"connect event devices[{index}].serial", required=True)
+        devices.append(dict(device))
+    return tuple(devices)
+
+
+@dataclass(frozen=True)
+class ConnectEvent:
+    """One state change reported by `cleanyourphone --json connect`.
+
+    The `qr` event on the wire also carries ``payload``, which holds the
+    one-time pairing password. It is deliberately not a field here: this object
+    is passed around, logged and shown, so the secret is dropped at the door.
+    The QR is drawn from ``modules`` instead.
+    """
+
+    event: str
+    message: str
+    next: str
+    serial: str | None = None
+    transport: str | None = None
+    model: str | None = None
+    modules: tuple[tuple[int, ...], ...] | None = None
+    devices: tuple[dict, ...] = ()
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> ConnectEvent:
+        """Build an event from one NDJSON object.
+
+        Error messages name the offending field but never echo its value, so a
+        rejected line cannot leak the pairing password into a log or a dialog.
+        """
+        payload = _mapping(payload, "connect event")
+        event = _text(payload, "event", "connect event 'event'", required=True)
+        if event not in CONNECT_EVENTS:
+            raise ValueError("connect event 'event' is not a known event code")
+        return cls(
+            event=event,
+            message=_text(payload, "message", "connect event 'message'", required=True),
+            next=_text(payload, "next", "connect event 'next'"),
+            serial=_optional_text(payload, "serial", "connect event 'serial'"),
+            transport=_optional_text(payload, "transport", "connect event 'transport'"),
+            model=_optional_text(payload, "model", "connect event 'model'"),
+            modules=_qr_modules(payload.get("modules")),
+            devices=_connect_devices(payload.get("devices")),
+        )
