@@ -131,6 +131,7 @@ class ConnectPage(Page):
         self._busy = False
         self._task: str | None = None
         self._cancel = threading.Event()
+        self._pending_method: str | None = None
         self._terminal_seen = False
         self._status_key: str | None = None
         self._method: str | None = None
@@ -210,6 +211,13 @@ class ConnectPage(Page):
         self.success_label.setWordWrap(True)
         self.success_label.hide()
 
+        self.stop_button = QPushButton(self)
+        self.stop_button.setObjectName("stop_button")
+        self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.stop_button.clicked.connect(self._stop)
+        self.stop_button.hide()
+
         self.retry_button = QPushButton(self)
         self.retry_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.retry_button.clicked.connect(self._retry)
@@ -225,6 +233,7 @@ class ConnectPage(Page):
         failure_row = QHBoxLayout()
         failure_row.setContentsMargins(0, 0, 0, 0)
         failure_row.setSpacing(10)
+        failure_row.addWidget(self.stop_button)
         failure_row.addWidget(self.retry_button)
         failure_row.addWidget(self.usb_fallback_button)
         failure_row.addStretch(1)
@@ -434,6 +443,10 @@ class ConnectPage(Page):
             self.device_combo,
         ):
             widget.setEnabled(not busy)
+        # A QR run can be replaced by USB: that button stays live and cancels it first.
+        if busy and task == "connect_qr":
+            self.usb_connect_button.setEnabled(True)
+        self.stop_button.setVisible(busy and (task or "").startswith("connect"))
         if busy:
             self._error_key = None
             self._success_key = None
@@ -455,6 +468,9 @@ class ConnectPage(Page):
 
     def _task_finished(self) -> None:
         self._set_busy(None, False)
+        pending, self._pending_method = self._pending_method, None
+        if pending is not None:
+            self._start_connect(pending)
 
     def _task_succeeded(self, result: object) -> None:
         if self._task == "discover":
@@ -589,7 +605,14 @@ class ConnectPage(Page):
         self._go("check")
 
     def _connect_usb(self) -> None:
+        if self._busy and self._task == "connect_qr":
+            self._pending_method = "usb"
+            self._cancel_connect()
+            return
         self._start_connect("usb")
+
+    def _stop(self) -> None:
+        self._cancel_connect()
 
     def _start_qr(self) -> None:
         self._start_connect("qr")
@@ -630,7 +653,11 @@ class ConnectPage(Page):
         self._clear_qr()
 
     def _on_connect_event(self, event: object) -> None:
-        if not isinstance(event, ConnectEvent) or self._task is None:
+        if (
+            not isinstance(event, ConnectEvent)
+            or self._task is None
+            or self._cancel.is_set()
+        ):
             return
         code = event.event
         key = _EVENT_KEYS.get(code, f"connect.event.{code}")
@@ -706,6 +733,7 @@ class ConnectPage(Page):
             self._finish_connected(chosen.serial, transport_for(chosen))
             return
         self._populate_devices(online)
+        self.select_tab("usb")
         self.device_label.show()
         self.device_combo.show()
         self._show_error("connect.multiple_devices")
@@ -713,7 +741,11 @@ class ConnectPage(Page):
     def _connect_finished(self, result: object) -> None:
         self._clear_qr()
         self._set_status(None)
-        if result == -1 or self._terminal_seen or self.next_page == "check":
+        if result == -1:
+            if self._pending_method is None:
+                self._show_failure_controls(usb_fallback=self._method == "qr")
+            return
+        if self._terminal_seen or self.next_page == "check":
             return
         if result == 130:
             self._set_status("connect.event.interrupted")
@@ -801,6 +833,8 @@ class ConnectPage(Page):
         self.discover_button.setAccessibleName(self.discover_button.text())
         self.connect_button.setAccessibleName(self.connect_button.text())
         self.usb_connect_button.setAccessibleName(self.usb_connect_button.text())
+        self.stop_button.setText(self.tr("connect.stop"))
+        self.stop_button.setAccessibleName(self.stop_button.text())
         self.qr_start_button.setAccessibleName(self.qr_start_button.text())
         self.retry_button.setAccessibleName(self.retry_button.text())
         self.usb_fallback_button.setAccessibleName(self.usb_fallback_button.text())

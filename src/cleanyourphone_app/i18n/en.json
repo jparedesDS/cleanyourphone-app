@@ -94,7 +94,6 @@
   "setup.ready": "ADB is ready.",
   "connect.title": "Connect your phone",
   "connect.body": "Choose Wi-Fi for Android 11 or newer, or use a USB cable. If this is your first time, read the connection guide first.",
-  "connect.wifi_title": "Wi-Fi",
   "connect.wifi_steps": "1. On the phone, open Developer options > Wireless debugging and turn it on.\n2. Tap the words “Wireless debugging” (not only the switch).\n3. Tap “Pair device with pairing code” and keep that dialog open.\n4. Enter the six-digit code and the IP:port from that dialog. It is not the main screen port.",
   "connect.pairing_ip": "IP:port (from the pairing dialog)",
   "connect.pairing_ip_placeholder": "IP:port",
@@ -293,5 +292,6 @@
   "connect.event.code_waiting": "Waiting for the six-digit pairing code...",
   "connect.event.code_invalid": "That pairing code or address was not accepted. Check the numbers on the phone's pairing dialog and try again.",
   "connect.event.timeout": "Timed out waiting for the phone. Try again and follow the steps on the phone a little faster, or try a USB cable.",
-  "connect.event.interrupted": "Stopped. Nothing was changed on the phone."
+  "connect.event.interrupted": "Stopped. Nothing was changed on the phone.",
+  "connect.stop": "Stop"
 }

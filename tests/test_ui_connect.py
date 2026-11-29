@@ -652,6 +652,12 @@ def test_startup_survives_a_device_listing_failure(qtbot, tmp_path):
 # QR pairing and plain-language USB problems
 # ---------------------------------------------------------------------------
 
+import json as _json
+
+CATALOG_KEYS = _json.loads(
+    (Path(__file__).resolve().parents[1] / 'src/cleanyourphone_app/i18n/es.json').read_text(encoding='utf-8')
+)
+
 MODULES = tuple(tuple((x + y) % 2 for x in range(21)) for y in range(21))
 
 
@@ -713,18 +719,18 @@ def test_qr_view_paints_black_on_white_with_quiet_zone(qtbot):
     image = view.grab().toImage()
     white = 0xFFFFFFFF
     black = 0xFF000000
-    n = 2 + 8
-    scale = 300 // n
-    offset = (300 - n * scale) // 2
-    ratio = image.devicePixelRatio()
+    scale, span, left, top = QrView.layout_for(
+        2, 300, 300, image.devicePixelRatio()
+    )
+    half = scale // 2
 
     def at(x, y):
-        return image.pixel(int(x * ratio), int(y * ratio))
+        return image.pixel(x, y)
 
-    half = scale // 2
-    assert at(2, 2) == white
-    assert at(offset + 4 * scale + half, offset + 4 * scale + half) == black
-    assert at(offset + 5 * scale + half, offset + 4 * scale + half) == white
+    assert at(left + 1, top + 1) == white
+    assert at(left + 4 * scale + half, top + 4 * scale + half) == black
+    assert at(left + 5 * scale + half, top + 4 * scale + half) == white
+    assert at(left + 5 * scale + half, top + 5 * scale + half) == black
     view.set_modules(None)
     assert view.modules is None
 
@@ -834,3 +840,127 @@ def test_every_connect_event_has_a_text_in_both_languages():
         for code in CONNECT_EVENTS:
             key = f"connect.event.{code}"
             assert tr(key) != key, key
+
+
+def test_qr_layout_uses_whole_device_pixels():
+    from cleanyourphone_app.ui.widgets.qr_view import QrView
+
+    for ratio in (1.0, 1.25, 1.5, 2.0):
+        scale, span, left, top = QrView.layout_for(29, 300, 300, ratio)
+        assert isinstance(scale, int) and scale >= 1
+        assert span == scale * (29 + 8)
+        assert left >= 0 and top >= 0
+        assert left + span <= int(300 * ratio)
+
+
+def test_qr_view_has_a_visible_focus_ring(qtbot):
+    from cleanyourphone_app.ui.widgets.qr_view import QrView
+
+    view = QrView()
+    qtbot.addWidget(view)
+    view.resize(300, 300)
+    view.show()
+    view.set_modules(((1, 0), (0, 1)))
+    assert view.focusPolicy() != Qt.FocusPolicy.NoFocus
+    view.setFocus()
+    qtbot.waitUntil(view.hasFocus, timeout=2000)
+    image = view.grab().toImage()
+    edge = image.pixelColor(1, image.height() // 2)
+    assert edge != image.pixelColor(image.width() // 2, 2) or edge.rgb() != 0xFFFFFFFF
+    assert edge.rgb() != 0xFFFFFFFF
+
+
+def test_late_events_after_leaving_are_ignored(qtbot, tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    cli = FakeCli(started=started, release=release)
+    page, context = qr_page(qtbot, tmp_path, cli)
+    page.show()
+    page.qr_start_button.click()
+    qtbot.waitUntil(started.is_set, timeout=3000)
+    page.hide()
+    page._on_connect_event(ConnectEvent("qr", "m", "", modules=MODULES))
+    page._on_connect_event(
+        ConnectEvent("connected", "m", "", serial="adb-X", transport="wifi")
+    )
+    assert page.qr_view.modules is None
+    assert page.next_page is None
+    assert context.session.serial is None
+    release.set()
+    settle(qtbot, page)
+
+
+def test_stop_button_cancels_and_offers_usb(qtbot, tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    cli = FakeCli(
+        [ConnectEvent("qr", "m", "", modules=MODULES)],
+        started=started,
+        release=release,
+    )
+    page, context = qr_page(qtbot, tmp_path, cli)
+    page.show()
+    assert page.stop_button.isVisibleTo(page) is False
+    assert page.stop_button.text() == context.translator.tr("connect.stop")
+    assert page.stop_button.accessibleName() == page.stop_button.text()
+    page.qr_start_button.click()
+    qtbot.waitUntil(started.is_set, timeout=3000)
+    assert page.stop_button.isVisibleTo(page) is True
+    page.stop_button.click()
+    assert cli.cancels[0].is_set()
+    release.set()
+    settle(qtbot, page)
+    assert page.stop_button.isVisibleTo(page) is False
+    assert page.qr_start_button.isEnabled() is True
+    assert page.qr_view.modules is None
+    assert page.usb_fallback_button.isVisibleTo(page) is True
+    assert page.next_page is None
+
+
+def test_usb_connect_during_a_qr_run_cancels_it_first(qtbot, tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    cli = FakeCli(started=started, release=release)
+    page, _ = qr_page(qtbot, tmp_path, cli)
+    page.show()
+    page.qr_start_button.click()
+    qtbot.waitUntil(started.is_set, timeout=3000)
+    assert page.usb_connect_button.isEnabled() is True
+    page.usb_connect_button.click()
+    assert cli.cancels[0].is_set()
+    release.set()
+    qtbot.waitUntil(lambda: cli.calls == ["qr", "usb"], timeout=3000)
+    settle(qtbot, page)
+
+
+def test_multiple_devices_switches_to_the_usb_tab(qtbot, tmp_path):
+    cli = FakeCli(
+        [
+            ConnectEvent(
+                "multiple_devices", "m", "",
+                devices=(
+                    {"serial": "a", "model": "A", "transport": "usb"},
+                    {"serial": "b", "model": "B", "transport": "usb"},
+                ),
+            )
+        ],
+        returncode=2,
+    )
+    page, _ = qr_page(qtbot, tmp_path, cli)
+    page.show()
+    page.qr_start_button.click()
+    qtbot.waitUntil(lambda: page.device_combo.count() == 3, timeout=3000)
+    settle(qtbot, page)
+    assert page.tabs.currentIndex() == 2
+
+
+def test_spanish_connect_copy_is_consistent(qtbot):
+    es = Translator("es")
+    keys = [k for k in (CATALOG_KEYS) if k.startswith("connect.")]
+    for key in keys:
+        text = es.tr(key)
+        assert "teléfono" not in text, key
+        assert "ordenador" not in text, key
+        assert "“" not in text, key
+        assert "Emparejar" not in text, key
+        assert "Opciones de desarrollador" not in text, key
