@@ -487,7 +487,7 @@ class CliClient:
             )
         except subprocess.TimeoutExpired as exc:
             raise CliError(
-                f"`{_command_text(argv if label is None else label)}` timed out after {timeout} seconds"
+                f"`{_command_text(argv)}` timed out after {timeout} seconds"
             ) from exc
         except OSError as exc:
             raise CliError(f"could not run `{_command_text(argv)}`: {exc}") from exc
