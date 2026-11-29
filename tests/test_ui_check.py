@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from cleanyourphone_app.domain.models import ProbeData
+from cleanyourphone_app.domain.models import ConnectEvent, ProbeData
 from cleanyourphone_app.domain.session import (
     SessionController,
     SessionState,
@@ -62,6 +62,14 @@ class FakeCli:
 
     def set_serial(self, serial: str | None) -> None:
         self.serial = serial
+
+    def connect(self, method, on_event, cancel, timeout=135) -> int:
+        on_event(
+            ConnectEvent(
+                "connected", "m", "", serial=USB_DEVICE.serial, transport="usb"
+            )
+        )
+        return 0
 
     def probe(self) -> ProbeData:
         with self._lock:

@@ -4,14 +4,18 @@ import logging
 import threading
 from pathlib import Path
 
+from PySide6.QtCore import Qt
+
+from cleanyourphone_app.domain.models import CONNECT_EVENTS, ConnectEvent
 from cleanyourphone_app.domain.session import SessionState, Transport
 from cleanyourphone_app.domain.support import CONNECT_GUIDE_URL
 from cleanyourphone_app.i18n.translator import Translator
+from cleanyourphone_app.services.cli import CliClient
 from cleanyourphone_app.services.adb import AdbError, AdbInfo, DeviceEntry
 from cleanyourphone_app.services.adb_wifi import MdnsService, MdnsServices, WifiError
 from cleanyourphone_app.ui.app import AppContext
 from cleanyourphone_app.ui.main_window import MainWindow
-from cleanyourphone_app.ui.pages.connect import ConnectPage
+from cleanyourphone_app.ui.pages.connect import ConnectPage, dedupe_online_devices
 from cleanyourphone_app.ui.pages.welcome import WelcomePage
 
 PAIRING = MdnsService("192.168.1.42", 37123)
@@ -102,6 +106,68 @@ class FakeWifi:
         return self.serial
 
 
+class FakeCli(CliClient):
+    """CliClient whose ``connect`` replays scripted events (no process)."""
+
+    def __init__(self, script=(), *, returncode=0, started=None, release=None):
+        super().__init__(("cleanyourphone",))
+        self.script = list(script)
+        self.returncode = returncode
+        self.started = started
+        self.release = release
+        self.calls = []
+        self.cancels = []
+
+    def connect(self, method, on_event, cancel, timeout=135):
+        self.calls.append(method)
+        self.cancels.append(cancel)
+        if self.started is not None:
+            self.started.set()
+        for event in self.script:
+            on_event(event)
+        if self.release is not None:
+            self.release.wait(3)
+        if cancel.is_set():
+            return -1
+        return self.returncode
+
+
+class ListerCli(FakeCli):
+    """USB connect backed by a DeviceLister, as the real CLI would report it."""
+
+    def __init__(self, lister, info):
+        super().__init__()
+        self.lister = lister
+        self.info = info
+
+    def connect(self, method, on_event, cancel, timeout=135):
+        self.calls.append(method)
+        self.cancels.append(cancel)
+        online = dedupe_online_devices(list(self.lister(self.info)))
+        if not online:
+            on_event(ConnectEvent("usb_not_seen", "m", ""))
+            return 2
+        if len(online) == 1:
+            e = online[0]
+            on_event(
+                ConnectEvent(
+                    "connected", "m", "", serial=e.serial,
+                    transport=e.transport, model=e.model,
+                )
+            )
+            return 0
+        on_event(
+            ConnectEvent(
+                "multiple_devices", "m", "",
+                devices=tuple(
+                    {"serial": e.serial, "model": e.model, "transport": e.transport}
+                    for e in online
+                ),
+            )
+        )
+        return 2
+
+
 def make_info(path="C:/tools/adb.exe"):
     return AdbInfo(
         path=Path(path), version=(37, 0, 1), version_text="Version 37.0.1"
@@ -111,7 +177,9 @@ def make_info(path="C:/tools/adb.exe"):
 def make_context(tmp_path, *, wifi=None, lister=None, info=None, **overrides):
     info = info if info is not None else make_info()
     lister = lister if lister is not None else DeviceLister()
+    cli = overrides.pop("cli", None) or ListerCli(lister, info.path)
     values = {
+        "cli": cli,
         "translator": Translator("es"),
         "adb_locator": FakeLocator(info=info, cache_dir=tmp_path),
         "wifi": wifi,
@@ -182,7 +250,7 @@ def test_usb_choice_opens_the_usb_instructions(qtbot, tmp_path):
 
     page = window.connect_page
     assert window.current_page_name == "connect"
-    assert page.tabs.currentIndex() == 1
+    assert page.tabs.currentIndex() == 2
     assert page.usb_steps_label.text() == context.translator.tr("connect.usb_steps")
     assert page.usb_steps_label.text().count("USB") >= 1
 
@@ -312,7 +380,7 @@ def test_pairing_failure_shows_retry_copy_and_usb_fallback(qtbot, tmp_path, capl
     assert code not in caplog.text
 
     page.usb_fallback_button.click()
-    assert page.tabs.currentIndex() == 1
+    assert page.tabs.currentIndex() == 2
 
 
 def test_a_short_pairing_code_never_calls_pairing(qtbot, tmp_path):
@@ -366,7 +434,7 @@ def test_usb_connect_attaches_the_single_online_device(qtbot, tmp_path):
     assert context.session.state is SessionState.CONNECTING
     assert context.cli.serial == "usb-1"
     assert page.next_page == "check"
-    assert lister.calls == [context.adb_info]
+    assert len(lister.calls) == 1
 
 
 def test_the_ip_and_mdns_rows_for_one_phone_collapse_to_one_choice(qtbot, tmp_path):
@@ -514,7 +582,9 @@ def test_usb_connect_without_a_device_shows_the_empty_copy(qtbot, tmp_path):
     qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
     settle(qtbot, page)
 
-    assert page.error_label.text() == context.translator.tr("connect.no_devices")
+    assert page.error_label.text() == context.translator.tr(
+        "connect.event.usb_not_seen"
+    )
     assert page.next_page is None
     assert context.session.serial is None
 
@@ -576,3 +646,191 @@ def test_startup_survives_a_device_listing_failure(qtbot, tmp_path):
 
     assert window.current_page_name == "welcome"
     assert context.session.serial is None
+
+
+# ---------------------------------------------------------------------------
+# QR pairing and plain-language USB problems
+# ---------------------------------------------------------------------------
+
+MODULES = tuple(tuple((x + y) % 2 for x in range(21)) for y in range(21))
+
+
+def qr_page(qtbot, tmp_path, cli, lang="es"):
+    context, _ = make_context(tmp_path, cli=cli, translator=Translator(lang))
+    page = ConnectPage(context)
+    qtbot.addWidget(page)
+    return page, context
+
+
+def test_tabs_are_qr_code_and_usb(qtbot, tmp_path):
+    page, context = qr_page(qtbot, tmp_path, FakeCli())
+    assert page.tabs.count() == 3
+    assert page.tabs.tabText(0) == context.translator.tr("connect.qr_title")
+    assert page.tabs.tabText(1) == context.translator.tr("connect.code_title")
+    page.select_tab("usb")
+    assert page.tabs.currentIndex() == 2
+    page.select_tab("wifi")
+    assert page.tabs.currentIndex() == 0
+
+
+def test_qr_event_fills_the_view_and_connected_moves_on(qtbot, tmp_path):
+    cli = FakeCli(
+        [
+            ConnectEvent("qr", "m", "", modules=MODULES),
+            ConnectEvent("connected", "m", "", serial="adb-X", transport="wifi"),
+        ]
+    )
+    page, context = qr_page(qtbot, tmp_path, cli)
+    seen = []
+    original = page.qr_view.set_modules
+
+    def spy(modules):
+        seen.append(modules)
+        original(modules)
+
+    page.qr_view.set_modules = spy
+
+    page.qr_start_button.click()
+    qtbot.waitUntil(lambda: page.next_page == "check", timeout=3000)
+    settle(qtbot, page)
+
+    assert cli.calls == ["qr"]
+    assert MODULES in seen
+    assert context.session.serial == "adb-X"
+    assert context.session.transport is Transport.WIFI
+    assert context.cli.serial == "adb-X"
+    assert page.qr_view.modules is None
+
+
+def test_qr_view_paints_black_on_white_with_quiet_zone(qtbot):
+    from cleanyourphone_app.ui.widgets.qr_view import QrView
+
+    view = QrView()
+    qtbot.addWidget(view)
+    assert view.minimumWidth() >= 280 and view.minimumHeight() >= 280
+    view.resize(300, 300)
+    view.set_modules(((1, 0), (0, 1)))
+    image = view.grab().toImage()
+    white = 0xFFFFFFFF
+    black = 0xFF000000
+    n = 2 + 8
+    scale = 300 // n
+    offset = (300 - n * scale) // 2
+    ratio = image.devicePixelRatio()
+
+    def at(x, y):
+        return image.pixel(int(x * ratio), int(y * ratio))
+
+    half = scale // 2
+    assert at(2, 2) == white
+    assert at(offset + 4 * scale + half, offset + 4 * scale + half) == black
+    assert at(offset + 5 * scale + half, offset + 4 * scale + half) == white
+    view.set_modules(None)
+    assert view.modules is None
+
+
+def test_timeout_shows_retry_and_retry_restarts(qtbot, tmp_path):
+    cli = FakeCli([ConnectEvent("timeout", "m", "")], returncode=2)
+    page, context = qr_page(qtbot, tmp_path, cli)
+    page.qr_start_button.click()
+    qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
+    settle(qtbot, page)
+    assert page.error_label.text() == context.translator.tr("connect.event.timeout")
+    assert page.retry_button.isVisibleTo(page) is True
+    assert page.qr_view.modules is None
+    page.retry_button.click()
+    qtbot.waitUntil(lambda: len(cli.calls) == 2, timeout=3000)
+    settle(qtbot, page)
+
+
+def test_pair_failed_offers_usb(qtbot, tmp_path):
+    cli = FakeCli([ConnectEvent("pair_failed", "m", "")], returncode=2)
+    page, _ = qr_page(qtbot, tmp_path, cli)
+    page.qr_start_button.click()
+    qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
+    settle(qtbot, page)
+    assert page.usb_fallback_button.isVisibleTo(page) is True
+    page.usb_fallback_button.click()
+    assert page.tabs.currentIndex() == 2
+
+
+def test_exit_two_without_a_terminal_event_is_a_failure(qtbot, tmp_path):
+    cli = FakeCli([ConnectEvent("qr", "m", "", modules=MODULES)], returncode=2)
+    page, context = qr_page(qtbot, tmp_path, cli)
+    page.qr_start_button.click()
+    qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
+    settle(qtbot, page)
+    assert page.error_label.text() == context.translator.tr("connect.failed")
+    assert page.retry_button.isVisibleTo(page) is True
+    assert page.qr_view.modules is None
+
+
+def test_adb_too_old_event_points_back_to_setup(qtbot, tmp_path):
+    cli = FakeCli([ConnectEvent("adb_too_old", "m", "")], returncode=2)
+    page, context = qr_page(qtbot, tmp_path, cli)
+    page.qr_start_button.click()
+    qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
+    settle(qtbot, page)
+    assert page.error_label.text() == context.translator.tr("connect.adb_missing")
+
+
+def test_leaving_the_page_cancels_the_run(qtbot, tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    cli = FakeCli(
+        [ConnectEvent("qr", "m", "", modules=MODULES)],
+        started=started,
+        release=release,
+    )
+    page, _ = qr_page(qtbot, tmp_path, cli)
+    page.show()
+    page.qr_start_button.click()
+    qtbot.waitUntil(started.is_set, timeout=3000)
+    qtbot.waitUntil(lambda: page.qr_view.modules is not None, timeout=3000)
+    page.hide()
+    assert cli.cancels[0].is_set()
+    assert page.qr_view.modules is None
+    release.set()
+    settle(qtbot, page)
+    assert page.next_page is None
+
+
+def test_shutdown_cancels_the_run(qtbot, tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    cli = FakeCli(started=started, release=release)
+    page, _ = qr_page(qtbot, tmp_path, cli)
+    page.qr_start_button.click()
+    qtbot.waitUntil(started.is_set, timeout=3000)
+    release.set()
+    page.shutdown()
+    assert cli.cancels[0].is_set()
+
+
+def test_usb_problem_is_shown_in_spanish(qtbot, tmp_path):
+    cli = FakeCli([ConnectEvent("usb_debugging_off", "m", "")], returncode=2)
+    page, context = qr_page(qtbot, tmp_path, cli, "es")
+    page.select_tab("usb")
+    page.usb_connect_button.click()
+    qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
+    settle(qtbot, page)
+    assert cli.calls == ["usb"]
+    text = page.error_label.text()
+    assert text == context.translator.tr("connect.event.usb_debugging_off")
+    assert "Opciones para desarrolladores" in text
+    assert page.retry_button.isVisibleTo(page) is True
+
+
+def test_accessible_names_on_new_controls(qtbot, tmp_path):
+    page, _ = qr_page(qtbot, tmp_path, FakeCli())
+    assert page.qr_start_button.accessibleName() == page.qr_start_button.text()
+    assert page.qr_view.accessibleName() != ""
+    assert page.qr_start_button.focusPolicy() != Qt.FocusPolicy.NoFocus
+
+
+def test_every_connect_event_has_a_text_in_both_languages():
+    for lang in ("en", "es"):
+        tr = Translator(lang).tr
+        for code in CONNECT_EVENTS:
+            key = f"connect.event.{code}"
+            assert tr(key) != key, key
