@@ -964,3 +964,40 @@ def test_spanish_connect_copy_is_consistent(qtbot):
         assert "“" not in text, key
         assert "Emparejar" not in text, key
         assert "Opciones de desarrollador" not in text, key
+
+
+def _qr_then_usb(qtbot, tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    cli = FakeCli(started=started, release=release)
+    page, _ = qr_page(qtbot, tmp_path, cli)
+    page.show()
+    page.qr_start_button.click()
+    qtbot.waitUntil(started.is_set, timeout=3000)
+    page.usb_connect_button.click()
+    return page, cli, release
+
+
+def test_stop_after_usb_press_starts_no_second_run(qtbot, tmp_path):
+    page, cli, release = _qr_then_usb(qtbot, tmp_path)
+    page.stop_button.click()
+    release.set()
+    settle(qtbot, page)
+    assert cli.calls == ["qr"]
+
+
+def test_hide_after_usb_press_starts_no_second_run(qtbot, tmp_path):
+    page, cli, release = _qr_then_usb(qtbot, tmp_path)
+    page.hide()
+    release.set()
+    settle(qtbot, page)
+    assert cli.calls == ["qr"]
+    assert page.retry_button.isVisibleTo(page) is False
+
+
+def test_shutdown_after_usb_press_starts_no_second_run(qtbot, tmp_path):
+    page, cli, release = _qr_then_usb(qtbot, tmp_path)
+    release.set()
+    page.shutdown()
+    settle(qtbot, page)
+    assert cli.calls == ["qr"]

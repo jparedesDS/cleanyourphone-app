@@ -606,8 +606,8 @@ class ConnectPage(Page):
 
     def _connect_usb(self) -> None:
         if self._busy and self._task == "connect_qr":
-            self._pending_method = "usb"
             self._cancel_connect()
+            self._pending_method = "usb"
             return
         self._start_connect("usb")
 
@@ -649,6 +649,7 @@ class ConnectPage(Page):
         self.qr_view.hide()
 
     def _cancel_connect(self) -> None:
+        self._pending_method = None
         self._cancel.set()
         self._clear_qr()
 
@@ -742,7 +743,7 @@ class ConnectPage(Page):
         self._clear_qr()
         self._set_status(None)
         if result == -1:
-            if self._pending_method is None:
+            if self._pending_method is None and self.isVisible():
                 self._show_failure_controls(usb_fallback=self._method == "qr")
             return
         if self._terminal_seen or self.next_page == "check":
