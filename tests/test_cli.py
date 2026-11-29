@@ -1065,3 +1065,17 @@ def test_stream_subprocess_uses_create_no_window_and_closed_stdin(monkeypatch):
     assert seen["creationflags"] == expected
     # `connect --code` reads stdin; a GUI process must hand it a closed one.
     assert seen["stdin"] == subprocess.DEVNULL
+
+
+def test_connect_timeout_error_does_not_name_the_serial(base_env, spawned):
+    client = make_client(
+        base_env,
+        FAKE_CLI_CONNECT_SCRIPT=ndjson(connect_event("usb_waiting")),
+        FAKE_CLI_CONNECT_HOLD="60",
+    )
+    client.set_serial("SERIAL123")
+    with pytest.raises(CliError) as error:
+        client.connect("usb", lambda event: None, threading.Event(), timeout=1.5)
+    assert "SERIAL123" not in str(error.value)
+    assert "--serial" not in str(error.value)
+    assert "timed out" in str(error.value)

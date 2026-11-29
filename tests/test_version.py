@@ -4,7 +4,7 @@ import sys
 from cleanyourphone_app.version import __version__
 
 
-def test_version_is_0_2_3():
+def test_version_is_0_3_0():
     assert __version__ == "0.3.0"
 
 

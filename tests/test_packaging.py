@@ -122,7 +122,8 @@ def test_ci_builds_smokes_and_uploads_the_installer():
     assert r"dist\CleanYourPhone\resources\cli\cleanyourphone.exe --version" in workflow
     assert r"dist\CleanYourPhone\CleanYourPhone.exe --version" in workflow
     assert "CleanYourPhone 0.3.4" in workflow
-    assert "CleanYourPhone 0.3.0" not in workflow
+    assert "CleanYourPhone 0.2.3" not in workflow
+    assert "CleanYourPhone app 0.3.0" in workflow
     assert "choco install innosetup" in workflow
     assert "actions/upload-artifact" in workflow
     assert "CleanYourPhone-Setup-0.3.0.exe" in workflow

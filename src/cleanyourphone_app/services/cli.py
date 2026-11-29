@@ -487,7 +487,7 @@ class CliClient:
             )
         except subprocess.TimeoutExpired as exc:
             raise CliError(
-                f"`{_command_text(argv)}` timed out after {timeout} seconds"
+                f"`{_command_text(argv if label is None else label)}` timed out after {timeout} seconds"
             ) from exc
         except OSError as exc:
             raise CliError(f"could not run `{_command_text(argv)}`: {exc}") from exc
@@ -512,7 +512,9 @@ class CliClient:
         on_line: Callable[[str], None],
         cancel: threading.Event,
         timeout: float,
+        label: Sequence[str] | None = None,
     ) -> _StreamEnd:
+        # `label` is the unprefixed command shown in errors (no `--serial ...`).
         if cancel.is_set():
             return _StreamEnd(returncode=-1, stderr="", cancelled=True)
         try:
@@ -562,7 +564,7 @@ class CliClient:
             return _StreamEnd(returncode=-1, stderr=tail.text, cancelled=True)
         if state == "timeout":
             raise CliError(
-                f"`{_command_text(argv)}` timed out after {timeout:g} seconds; "
+                f"`{_command_text(argv if label is None else label)}` timed out after {timeout:g} seconds; "
                 f"stderr: {_tail(tail.text)}"
             )
         return _StreamEnd(returncode=process.returncode, stderr=tail.text)
@@ -615,7 +617,7 @@ class CliClient:
             if line.strip():
                 on_event(_connect_event(line, line_number, args))
 
-        end = self._run_stream(self._argv(args), on_line, cancel, timeout)
+        end = self._run_stream(self._argv(args), on_line, cancel, timeout, args)
         if end.cancelled or end.returncode in _CONNECT_EXIT_CODES:
             return end.returncode
         raise CliProtocolError(

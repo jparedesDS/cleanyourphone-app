@@ -49,14 +49,26 @@ if TYPE_CHECKING:
 _CODE_PATTERN = re.compile(r"[0-9]{6}\Z")
 
 _TAB_QR, _TAB_CODE, _TAB_USB = 0, 1, 2
+# USB diagnoses the CLI reports while it keeps polling. They are "do this on the
+# phone" prompts, not failures: the run only ends on connected / timeout / etc.
+_USB_DIAGNOSIS_EVENTS = frozenset(
+    {
+        "usb_unauthorized",
+        "usb_offline",
+        "usb_no_permission",
+        "usb_debugging_off",
+        "usb_driver_missing",
+        "usb_not_seen",
+    }
+)
 # Events that only report progress; anything else ends the run.
 _PROGRESS_EVENTS = frozenset(
     {"qr", "waiting_scan", "paired", "usb_waiting", "code_waiting", "choose_method"}
-)
+) | _USB_DIAGNOSIS_EVENTS
 # Events shown with the dedicated copy the app already had or that say "go back to setup".
 _EVENT_KEYS = {
     "adb_missing": "connect.adb_missing",
-    "adb_too_old": "connect.adb_missing",
+    "adb_too_old": "connect.event.adb_too_old",
     "multiple_devices": "connect.multiple_devices",
 }
 _USB_OFFER_EVENTS = frozenset({"mdns_unavailable", "pair_failed"})
@@ -133,6 +145,7 @@ class ConnectPage(Page):
         self._cancel = threading.Event()
         self._pending_method: str | None = None
         self._terminal_seen = False
+        self._last_progress_key: str | None = None
         self._status_key: str | None = None
         self._method: str | None = None
         self._call = BackgroundCall(self)
@@ -484,7 +497,7 @@ class ConnectPage(Page):
         if self._task in ("connect_qr", "connect_usb"):
             self._clear_qr()
             self._show_error("connect.failed")
-            self._show_failure_controls(usb_fallback=False)
+            self._show_failure_controls(usb_fallback=self._task == "connect_qr")
         elif self._task == "wifi_pair":
             self._show_error("connect.pairing_failed")
             self._show_failure_controls()
@@ -623,6 +636,7 @@ class ConnectPage(Page):
         self._cancel = threading.Event()
         cancel = self._cancel
         self._terminal_seen = False
+        self._last_progress_key = None
         self._method = method
         self._hide_failure_controls()
         self._clear_qr()
@@ -662,6 +676,11 @@ class ConnectPage(Page):
             return
         code = event.event
         key = _EVENT_KEYS.get(code, f"connect.event.{code}")
+        if code == "timeout":
+            # Ending after a USB diagnosis: that diagnosis is the useful answer.
+            last = self._last_progress_key or ""
+            if last.removeprefix("connect.event.") in _USB_DIAGNOSIS_EVENTS:
+                key = last
         if code not in _PROGRESS_EVENTS:
             self._terminal_seen = True
         if code == "qr":
@@ -671,6 +690,7 @@ class ConnectPage(Page):
         elif code in _PROGRESS_EVENTS:
             if code == "paired":
                 self._clear_qr()
+            self._last_progress_key = key
             self._set_status(key)
         elif code == "connected":
             self._clear_qr()
@@ -744,6 +764,7 @@ class ConnectPage(Page):
         self._set_status(None)
         if result == -1:
             if self._pending_method is None and self.isVisible():
+                self._set_status("connect.event.interrupted")
                 self._show_failure_controls(usb_fallback=self._method == "qr")
             return
         if self._terminal_seen or self.next_page == "check":
@@ -751,7 +772,13 @@ class ConnectPage(Page):
         if result == 130:
             self._set_status("connect.event.interrupted")
             return
-        # Exit 2 with no terminal event, or anything unexpected.
+        # The run ended while still waiting: the last "do this" prompt is now the
+        # answer. Otherwise exit 2 with no event, or anything unexpected.
+        last = self._last_progress_key
+        if last is not None and last.removeprefix("connect.event.") in _USB_DIAGNOSIS_EVENTS:
+            self._show_error(last)
+            self._show_failure_controls(usb_fallback=False)
+            return
         self._show_error("connect.failed")
         self._show_failure_controls(usb_fallback=False)
 

@@ -4,13 +4,15 @@ import logging
 import threading
 from pathlib import Path
 
+import pytest
+
 from PySide6.QtCore import Qt
 
 from cleanyourphone_app.domain.models import CONNECT_EVENTS, ConnectEvent
 from cleanyourphone_app.domain.session import SessionState, Transport
 from cleanyourphone_app.domain.support import CONNECT_GUIDE_URL
 from cleanyourphone_app.i18n.translator import Translator
-from cleanyourphone_app.services.cli import CliClient
+from cleanyourphone_app.services.cli import CliClient, CliError
 from cleanyourphone_app.services.adb import AdbError, AdbInfo, DeviceEntry
 from cleanyourphone_app.services.adb_wifi import MdnsService, MdnsServices, WifiError
 from cleanyourphone_app.ui.app import AppContext
@@ -145,7 +147,10 @@ class ListerCli(FakeCli):
         self.cancels.append(cancel)
         online = dedupe_online_devices(list(self.lister(self.info)))
         if not online:
+            # The real CLI keeps polling: progress updates, then `timeout`.
+            on_event(ConnectEvent("usb_waiting", "m", ""))
             on_event(ConnectEvent("usb_not_seen", "m", ""))
+            on_event(ConnectEvent("timeout", "m", ""))
             return 2
         if len(online) == 1:
             e = online[0]
@@ -777,7 +782,9 @@ def test_adb_too_old_event_points_back_to_setup(qtbot, tmp_path):
     page.qr_start_button.click()
     qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
     settle(qtbot, page)
-    assert page.error_label.text() == context.translator.tr("connect.adb_missing")
+    assert page.error_label.text() == context.translator.tr(
+        "connect.event.adb_too_old"
+    )
 
 
 def test_leaving_the_page_cancels_the_run(qtbot, tmp_path):
@@ -1001,3 +1008,101 @@ def test_shutdown_after_usb_press_starts_no_second_run(qtbot, tmp_path):
     page.shutdown()
     settle(qtbot, page)
     assert cli.calls == ["qr"]
+
+
+class SteppedCli(FakeCli):
+    """Emits one event per ``step`` release, like a CLI that keeps polling."""
+
+    def __init__(self, script, returncode=0):
+        super().__init__(returncode=returncode)
+        self.steps = list(script)
+        self.gates = [threading.Event() for _ in self.steps]
+        self.delivered = 0
+
+    def connect(self, method, on_event, cancel, timeout=135):
+        self.calls.append(method)
+        self.cancels.append(cancel)
+        for event, gate in zip(self.steps, self.gates):
+            gate.wait(5)
+            if cancel.is_set():
+                return -1
+            on_event(event)
+            self.delivered += 1
+        return self.returncode
+
+
+def test_usb_diagnosis_while_waiting_is_not_an_error(qtbot, tmp_path):
+    cli = SteppedCli(
+        [
+            ConnectEvent("usb_waiting", "m", ""),
+            ConnectEvent("usb_unauthorized", "m", ""),
+            ConnectEvent("connected", "m", "", serial="SER1", transport="usb"),
+        ]
+    )
+    page, context = qr_page(qtbot, tmp_path, cli, "en")
+    page.show()
+    page.select_tab("usb")
+    page.usb_connect_button.click()
+    cli.gates[0].set()
+    cli.gates[1].set()
+    qtbot.waitUntil(lambda: cli.delivered == 2, timeout=3000)
+    qtbot.waitUntil(
+        lambda: page.status_label.text()
+        == context.translator.tr("connect.event.usb_unauthorized"),
+        timeout=3000,
+    )
+    assert page.error_label.isVisibleTo(page) is False
+    assert page.retry_button.isVisibleTo(page) is False
+    assert page.stop_button.isVisibleTo(page) is True
+    cli.gates[2].set()
+    settle(qtbot, page)
+    assert page.error_label.isVisibleTo(page) is False
+    assert page.retry_button.isVisibleTo(page) is False
+
+
+@pytest.mark.parametrize("code", ["usb_not_seen", "usb_offline", "waiting_scan"])
+def test_progress_codes_stay_a_status_until_the_run_ends(qtbot, tmp_path, code):
+    cli = SteppedCli([ConnectEvent(code, "m", ""), ConnectEvent("timeout", "m", "")], 2)
+    page, context = qr_page(qtbot, tmp_path, cli, "en")
+    page.show()
+    page.select_tab("usb")
+    page.usb_connect_button.click()
+    cli.gates[0].set()
+    qtbot.waitUntil(lambda: cli.delivered == 1, timeout=3000)
+    qtbot.waitUntil(lambda: page.status_label.isVisibleTo(page), timeout=3000)
+    assert page.error_label.isVisibleTo(page) is False
+    assert page.retry_button.isVisibleTo(page) is False
+    cli.gates[1].set()
+    settle(qtbot, page)
+    final = code if code.startswith("usb_") else "timeout"
+    assert page.error_label.text() == context.translator.tr(f"connect.event.{final}")
+    assert page.retry_button.isVisibleTo(page) is True
+
+
+def test_stop_shows_the_interrupted_message(qtbot, tmp_path):
+    started = threading.Event()
+    release = threading.Event()
+    cli = FakeCli(started=started, release=release)
+    page, context = qr_page(qtbot, tmp_path, cli, "en")
+    page.show()
+    page.qr_start_button.click()
+    qtbot.waitUntil(started.is_set, timeout=3000)
+    page.stop_button.click()
+    release.set()
+    settle(qtbot, page)
+    assert page.status_label.text() == context.translator.tr(
+        "connect.event.interrupted"
+    )
+
+
+def test_a_failed_qr_run_offers_the_usb_fallback(qtbot, tmp_path):
+    class Boom(FakeCli):
+        def connect(self, method, on_event, cancel, timeout=135):
+            raise CliError("sidecar blew up")
+
+    page, _ = qr_page(qtbot, tmp_path, Boom(), "en")
+    page.show()
+    page.qr_start_button.click()
+    qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
+    settle(qtbot, page)
+    assert page.usb_fallback_button.isVisibleTo(page) is True

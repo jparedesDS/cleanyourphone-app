@@ -8,7 +8,7 @@ unexpected sidecar response fails closed instead of producing plausible data.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 _MISSING = object()
@@ -276,17 +276,19 @@ class ConnectEvent:
     The `qr` event on the wire also carries ``payload``, which holds the
     one-time pairing password. It is deliberately not a field here: this object
     is passed around, logged and shown, so the secret is dropped at the door.
-    The QR is drawn from ``modules`` instead.
+    The QR is drawn from ``modules`` instead. Note that the module matrix
+    itself encodes the password, so ``modules`` (like ``serial`` and
+    ``devices``) is kept out of ``repr``.
     """
 
     event: str
     message: str
     next: str
-    serial: str | None = None
+    serial: str | None = field(default=None, repr=False)
     transport: str | None = None
     model: str | None = None
-    modules: tuple[tuple[int, ...], ...] | None = None
-    devices: tuple[dict, ...] = ()
+    modules: tuple[tuple[int, ...], ...] | None = field(default=None, repr=False)
+    devices: tuple[dict, ...] = field(default=(), repr=False)
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> ConnectEvent:

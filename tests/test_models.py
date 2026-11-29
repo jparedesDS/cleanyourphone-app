@@ -450,3 +450,13 @@ def test_connect_event_errors_never_echo_the_line():
             ConnectEvent.from_dict(payload)
         assert "s3cretPwd9" not in str(caught.value)
         assert "WIFI" not in str(caught.value)
+
+
+def test_connect_event_repr_hides_serial_modules_and_devices():
+    event = ConnectEvent(
+        "qr", "m", "", serial="SERIALX", modules=((1, 0), (0, 1)),
+        devices=({"serial": "SERIALY"},),
+    )
+    text = repr(event)
+    assert "SERIALX" not in text and "SERIALY" not in text
+    assert "modules" not in text
