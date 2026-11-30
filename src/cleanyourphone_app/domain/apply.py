@@ -80,6 +80,8 @@ class ApplyResult:
     restart_message: str = ""
     awaiting_restart_check: bool = False
     disabled_now: tuple[str, ...] = ()
+    # ``restart_status`` comes from the final restart (after the last batch).
+    final_restart: bool = False
 
 
 @dataclass(frozen=True)
@@ -854,14 +856,27 @@ class ApplyController:
             )
 
 
+# Restart statuses after which the phone cannot be read (or is another
+# phone): the round reports its state as unknown instead of waiting on adb.
+UNREACHABLE_RESTART: tuple[str, ...] = (
+    "timeout",
+    "offline",
+    "wifi_dropped",
+    "unauthorized",
+    "different_phone",
+)
+
+
 class CommonRound:
     """One round of the common path: first batch, test restart, the rest.
 
     :meth:`first` reads the disabled list once (apps already off are never
     sent nor counted), sends the first batch of at most five, verifies it and
     restarts the phone with ``reboot --wait``. Only an ``ok`` restart lets
-    :meth:`rest` run, once, after the person said everything works. Every
-    result carries ``disabled_now``, read back from the phone.
+    :meth:`rest` run, once, after the person said everything works. The rest
+    ends with one final restart (when there was a rest to send); its status
+    decides the outcome the same way. Every result carries ``disabled_now``,
+    read back from the phone, unless the restart left it unreachable.
 
     The two calls run on worker threads one after the other, never at once.
     """
@@ -909,25 +924,7 @@ class CommonRound:
         if failed is not None:
             return failed
 
-        ApplyController._emit(
-            on_progress,
-            ApplyProgress(
-                1,
-                self.total_batches,
-                self.batches[0],
-                tuple(self.applied),
-                "restarting",
-            ),
-        )
-        try:
-            reboot = controller._cli.reboot_wait()
-            status = str(getattr(reboot, "status", "") or "unknown")
-            message = str(getattr(reboot, "message", "") or "")
-        except Exception as error:  # noqa: BLE001 - not confirmed is a stop
-            logging.getLogger(LOGGER_NAME).warning(
-                "common restart failed: %s", type(error).__name__
-            )
-            status, message = "unknown", ""
+        status, message = self._restart(0, on_progress)
         if status != "ok":
             # Not back, not authorized, Wi-Fi gone or another phone: stop the
             # round; no further batch may run.
@@ -966,7 +963,52 @@ class CommonRound:
             failed = self._run_batch(index, on_progress)
             if failed is not None:
                 return replace(failed, restart_status="ok")
-        return self._result(completed=True, restart_status="ok")
+        if self.total_batches < 2:
+            # Nothing was sent after the test restart: it was the last one.
+            return self._result(completed=True, restart_status="ok")
+        # One final restart, so the later batches are tested across a reboot
+        # too. A non-ok status is the same stop as after the first batch.
+        status, message = self._restart(self.total_batches - 1, on_progress)
+        if status != "ok":
+            return replace(
+                self._result(
+                    completed=False, restart_status=status, restart_message=message
+                ),
+                final_restart=True,
+            )
+        return replace(
+            self._result(
+                completed=True, restart_status="ok", restart_message=message
+            ),
+            final_restart=True,
+        )
+
+    def _restart(
+        self,
+        index: int,
+        on_progress: Callable[[ApplyProgress], None] | None,
+    ) -> tuple[str, str]:
+        """Restart once with ``reboot --wait``; ``(status, message)``."""
+        ApplyController._emit(
+            on_progress,
+            ApplyProgress(
+                index + 1,
+                self.total_batches,
+                self.batches[index],
+                tuple(self.applied),
+                "restarting",
+            ),
+        )
+        try:
+            reboot = self._controller._cli.reboot_wait()
+            status = str(getattr(reboot, "status", "") or "unknown")
+            message = str(getattr(reboot, "message", "") or "")
+        except Exception as error:  # noqa: BLE001 - not confirmed is a stop
+            logging.getLogger(LOGGER_NAME).warning(
+                "common restart failed: %s", type(error).__name__
+            )
+            status, message = "unknown", ""
+        return status, message
 
     def _run_batch(
         self,
@@ -1026,9 +1068,19 @@ class CommonRound:
         restart_status: str | None = None,
         restart_message: str = "",
     ) -> ApplyResult:
-        """Read the phone back: only what it reports off now is counted."""
+        """Read the phone back: only what it reports off now is counted.
+
+        After a restart that left the phone unreachable, or brought back
+        another phone, nothing is read (it would only wait on timeouts, or
+        read the wrong phone): the state is reported as unknown.
+        """
         controller = self._controller
-        disabled = controller._read_disabled()
+        if restart_status in UNREACHABLE_RESTART:
+            disabled: set[str] | None = None
+            checked: dict = verify or {}
+        else:
+            disabled = controller._read_disabled()
+            checked = verify if verify is not None else controller._safe_verify()
         already = set(self.already_disabled)
         if disabled is None:
             now: tuple[str, ...] = ()
@@ -1041,12 +1093,11 @@ class CommonRound:
             disabled_unknown=disabled is None,
             already_disabled=self.already_disabled,
             rollback_verified=False,
-            verify=verify if verify is not None else controller._safe_verify(),
+            verify=checked,
             restart_status=restart_status,
             restart_message=restart_message,
             disabled_now=now,
         )
-
 
 __all__ = [
     "ApplyController",

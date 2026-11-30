@@ -17,7 +17,10 @@ as every page (``context.write_lock``), so two writes never run at once.
 The common path (wave B) goes Check -> Backup -> common review -> Apply. After
 the first batch and an ``ok`` test restart, Apply hands over to the restart
 check: "Todo bien" returns to Apply for the rest; "Algo falla" ends the round
-on Done and then starts Undo's preview or opens the search wizard.
+on Done and then starts Undo's preview or opens the search wizard. When a
+restart fails and the old address does not answer, Apply sends the person to
+Connect in reattach mode; the phone Connect finds goes back to Apply, which
+adopts it only if it is the same phone, and then offers Undo.
 """
 
 from __future__ import annotations
@@ -424,6 +427,10 @@ class MainWindow(QMainWindow):
         self.register_page("welcome", self.welcome_page)
 
         self.connect_page = ConnectPage(self.context)
+        self.connect_page.reattached.connect(self._reattached)
+        self.connect_page.reattach_cancelled.connect(
+            lambda: self.show_page("apply")
+        )
         self.register_page("connect", self.connect_page)
 
         self.check_page = CheckPage(self.context)
@@ -449,6 +456,7 @@ class MainWindow(QMainWindow):
         self.review_page.ads_selected.connect(self.apply_page.set_ads_provider)
         self.register_page("apply", self.apply_page)
 
+        self.apply_page.reconnect_requested.connect(self._open_reattach)
         self.restart_check_page = RestartCheckPage(self.context)
         self.apply_page.restart_check_needed.connect(self.restart_check_page.begin)
         self.restart_check_page.all_good.connect(self._restart_all_good)
@@ -490,14 +498,19 @@ class MainWindow(QMainWindow):
 
     def _restart_all_good(self) -> None:
         """"Todo bien": Apply runs the remaining batches of the round."""
-        if self.apply_page is None:
+        if self.apply_page is None or self.restart_check_page is None:
+            return
+        if not self.apply_page.continue_common():
+            # Refused (another write holds the phone): ask again.
+            self.restart_check_page.answer_refused()
             return
         self.show_page("apply")
-        self.apply_page.continue_common()
 
     def _restart_undo(self) -> None:
         """"Algo falla" -> Undo: end the round on Done, then preview Undo."""
         if self.apply_page is None or not self.apply_page.stop_common():
+            if self.restart_check_page is not None:
+                self.restart_check_page.answer_refused()
             return
         if self.done_page is not None:
             self.done_page.start_undo()
@@ -505,8 +518,27 @@ class MainWindow(QMainWindow):
     def _restart_search(self) -> None:
         """"Algo falla" -> search: end the round on Done, then the wizard."""
         if self.apply_page is None or not self.apply_page.stop_common():
+            if self.restart_check_page is not None:
+                self.restart_check_page.answer_refused()
             return
         self.show_page("bisect")
+
+    def _open_reattach(self) -> None:
+        """The stopped round's phone left its old address: find it again."""
+        if self.connect_page is None:
+            return
+        self.connect_page.start_reattach()
+        transport = self.context.session.transport
+        self.connect_page.select_tab(
+            "wifi" if transport is not None and transport.value == "wifi" else "usb"
+        )
+        self.show_page("connect")
+
+    def _reattached(self, serial: str, transport: object) -> None:
+        """Connect found a phone; Apply checks it is the round's phone."""
+        self.show_page("apply")
+        if self.apply_page is not None:
+            self.apply_page.check_reattached(serial, transport)
 
     def _open_connect(self, mode: str) -> None:
         if self.connect_page is None:

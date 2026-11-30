@@ -443,6 +443,25 @@ class SessionController:
         """Undo needs the exact serial and a backup from this session."""
         return bool(self.serial) and self.backup_path is not None
 
+    def reattach(self, serial: str, transport: Transport) -> None:
+        """The phone of this round answers again at another address.
+
+        After a restart a Wi-Fi debugging port usually changes, or the person
+        plugs in the cable instead. The caller must first check that the
+        phone that answers is the same one (the CLI journal is keyed by the
+        phone, not the address); the probe, backup and selection stay.
+        """
+        self._require_state(
+            SessionState.APPLYING,
+            SessionState.DONE,
+            action="reattach the phone",
+        )
+        checked_serial = _require_text(serial, "serial")
+        if not isinstance(transport, Transport):
+            raise TypeError("transport must be a Transport")
+        self.serial = checked_serial
+        self.transport = transport
+
     def start_apply(self) -> None:
         """Lock in the reviewed selection and begin the apply batches."""
         if not self.can_apply():

@@ -1125,11 +1125,77 @@ def test_all_good_runs_the_rest():
         common_selection(12)[5:10],
         common_selection(12)[10:12],
     ]
-    assert cli.reboot_calls == 1
+    # The test restart after batch 1, and one final restart after the rest.
+    assert cli.reboot_calls == 2
+    names = [call.args[:2] for call in cli.calls]
+    assert names[-1] != ("--json", "reboot")  # read back after the restart
     assert result.completed is True
+    assert result.final_restart is True
+    assert result.restart_status == "ok"
     assert result.disabled_now == common_selection(12)
     assert [p.batch_index for p in progress if p.phase == "done"] == [2, 3]
+    assert [p.phase for p in progress][-1] == "restarting"
     assert {p.total_batches for p in progress} == {3}
+
+
+def test_one_batch_round_has_only_the_test_restart():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(4))
+    round_.first()
+
+    result = round_.rest()
+
+    assert cli.reboot_calls == 1
+    assert result.completed is True
+    assert result.final_restart is False
+
+
+@pytest.mark.parametrize(
+    "status", ["timeout", "unauthorized", "wifi_dropped", "different_phone"]
+)
+def test_final_restart_failure_stops_with_the_reason(status):
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+    round_.first()
+    cli.status = status
+
+    result = round_.rest()
+
+    assert cli.reboot_calls == 2
+    assert len(cli.disable_calls) == 2
+    assert result.completed is False
+    assert result.final_restart is True
+    assert result.restart_status == status
+    assert result.disabled_unknown is True
+    assert round_.can_continue is False
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["timeout", "offline", "wifi_dropped", "unauthorized", "different_phone"],
+)
+def test_unreachable_restart_skips_the_read_back(status):
+    cli = FakeCommonCli(status=status)
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    names = [call.args[:2] for call in cli.calls]
+    after = names[names.index(("--json", "reboot")) + 1 :]
+    # No adb read on a phone that is gone (or is another phone).
+    assert after == []
+    assert result.disabled_unknown is True
+    assert result.disabled_now == ()
+
+
+def test_verify_failed_restart_still_reads_the_phone():
+    cli = FakeCommonCli(status="verify_failed")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.disabled_unknown is False
+    assert result.disabled_now == common_selection(5)
 
 
 def test_rest_needs_an_ok_restart_first():

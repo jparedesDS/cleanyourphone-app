@@ -43,6 +43,7 @@ class RestartCheckPage(Page):
         self._remaining = 0
         self._waiting = False
         self._something_wrong = False
+        self._last_answer: str | None = None
         self._build_ui()
         self.retranslate()
         context.write_lock.subscribe(self._update_actions)
@@ -134,6 +135,7 @@ class RestartCheckPage(Page):
         self._remaining = max(0, int(remaining))
         self._waiting = True
         self._something_wrong = False
+        self._last_answer = None
         self.next_page = None
         self.retranslate()
         self._update_actions()
@@ -143,6 +145,7 @@ class RestartCheckPage(Page):
             self._update_actions()
             return
         self._waiting = False
+        self._last_answer = "all_good"
         self._update_actions()
         self.all_good.emit()
 
@@ -159,6 +162,7 @@ class RestartCheckPage(Page):
             self._update_actions()
             return
         self._something_wrong = False
+        self._last_answer = "something_wrong"
         self._update_actions()
         self.undo_requested.emit()
 
@@ -167,13 +171,24 @@ class RestartCheckPage(Page):
             self._update_actions()
             return
         self._something_wrong = False
+        self._last_answer = "something_wrong"
         self._update_actions()
         self.search_requested.emit()
+
+    def answer_refused(self) -> None:
+        """The window could not act on the last answer: ask it again."""
+        if self._last_answer == "all_good":
+            self._waiting = True
+        elif self._last_answer == "something_wrong":
+            self._something_wrong = True
+        self._last_answer = None
+        self._update_actions()
 
     def reset(self) -> None:
         self._remaining = 0
         self._waiting = False
         self._something_wrong = False
+        self._last_answer = None
         self.next_page = None
         self._update_actions()
 

@@ -578,9 +578,12 @@ class DonePage(Page):
             if not self.context.translator.has(key):
                 key = "apply.restart_reason.unknown"
             self.status_label.hide()
-            self.summary_warning_label.setText(
-                f"{self.tr(key)} {self.tr('apply.restart_stopped')}"
+            stopped = (
+                "apply.restart_final_stopped"
+                if result.final_restart
+                else "apply.restart_stopped"
             )
+            self.summary_warning_label.setText(f"{self.tr(key)} {self.tr(stopped)}")
             self.summary_warning_label.show()
             self.error_label.hide()
             self._render_remaining(result)

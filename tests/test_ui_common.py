@@ -83,6 +83,10 @@ class FakeCommonCli:
         self.dry_run_calls = 0
         self.bisect_calls: list[str] = []
         self.probe_calls = 0
+        # Addresses that no longer answer (an old Wi-Fi debugging port).
+        self.dead_serials: set[str] = set()
+        # Statuses for later restarts (the final one); ``status`` otherwise.
+        self.later_statuses: list[str] = []
         self.serial: str | None = None
         self._lock = threading.Lock()
 
@@ -95,6 +99,8 @@ class FakeCommonCli:
     def probe(self) -> ProbeData:
         with self._lock:
             self.probe_calls += 1
+        if self.serial in self.dead_serials:
+            raise CliError("device not found")
         return self.probe_result
 
     def connect(self, method, on_event, cancel, timeout=135) -> int:
@@ -119,7 +125,10 @@ class FakeCommonCli:
     def reboot_wait(self, timeout: int = 180) -> RebootResult:
         self.reboot_calls += 1
         self.disabled -= self.reenabled_at_restart
-        return RebootResult(status=self.status, message="cli text")
+        status = self.status
+        if self.reboot_calls > 1 and self.later_statuses:
+            status = self.later_statuses.pop(0)
+        return RebootResult(status=status, message="cli text")
 
     def restore_dry_run(self) -> CliResult:
         self.dry_run_calls += 1
@@ -147,7 +156,13 @@ def make_info() -> AdbInfo:
     )
 
 
-def common_window(qtbot, cli: FakeCommonCli, count: int = 7) -> MainWindow:
+def common_window(
+    qtbot,
+    cli: FakeCommonCli,
+    count: int = 7,
+    transport: Transport = Transport.USB,
+    serial: str = SERIAL,
+) -> MainWindow:
     """A window on the common path, backed up, with ``count`` apps ticked."""
     context = AppContext.fake(
         translator=Translator("es"),
@@ -161,8 +176,9 @@ def common_window(qtbot, cli: FakeCommonCli, count: int = 7) -> MainWindow:
     window.show()
     window.start_flow()
     session = context.session
-    session.attach(SERIAL, Transport.USB)
-    session.connected(SERIAL, Transport.USB, probe(), None, "device", path="common")
+    session.attach(serial, transport)
+    cli.set_serial(serial)
+    session.connected(serial, transport, probe(), None, "device", path="common")
     session.checked(probe())
     session.backup_done(BACKUP)
     session.set_selection(tuple(f"com.common.p{i}" for i in range(1, count + 1)))
@@ -368,7 +384,8 @@ def test_all_good_runs_the_rest(qtbot):
         tuple(f"com.common.p{i}" for i in range(1, 6)),
         ("com.common.p6", "com.common.p7"),
     ]
-    assert cli.reboot_calls == 1
+    # The test restart, then one final restart after the rest.
+    assert cli.reboot_calls == 2
     assert window.context.session.state is SessionState.DONE
     assert window.done_page.count_label.text() == "Apps desactivadas ahora: 7"
 
@@ -483,3 +500,130 @@ def test_done_counts_true(qtbot):
     assert window.done_page.count_label.text() == (
         "Apps desactivadas ahora: 5. Ya estaban desactivadas: 1."
     )
+
+
+def test_final_restart_failure_stops_with_the_reason(qtbot):
+    cli = FakeCommonCli()
+    cli.later_statuses = ["timeout"]
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    window.restart_check_page.all_good_button.click()
+    qtbot.waitUntil(lambda: window.apply_page.restart_failed, timeout=5000)
+    qtbot.waitUntil(lambda: not window.apply_page.busy, timeout=5000)
+
+    page = window.apply_page
+    assert window.current_page_name == "apply"
+    assert cli.reboot_calls == 2
+    assert len(cli.disable_calls) == 2
+    assert REASONS["timeout"] in page.error_label.text()
+    assert "ya estaban desactivadas antes de este reinicio" in page.error_label.text()
+    assert page.reconnect_button.isHidden() is False
+    assert page.connect_again_button.isHidden() is False
+    assert page.undo_later_label.isHidden() is False
+    assert page.undo_button.isHidden() is True
+
+
+OLD_WIFI = "192.168.1.20:37001"
+NEW_WIFI = "192.168.1.20:41555"
+
+
+def test_wifi_drop_old_address_dead_connect_again_then_undo(qtbot):
+    cli = FakeCommonCli(status="wifi_dropped")
+    window = common_window(
+        qtbot, cli, count=7, transport=Transport.WIFI, serial=OLD_WIFI
+    )
+    session = window.context.session
+    start_round(qtbot, window)
+
+    page = window.apply_page
+    # The plain line about undoing later is always there after a stop.
+    assert page.undo_later_label.isHidden() is False
+    assert "No se pierde nada" in page.undo_later_label.text()
+
+    # The old Wi-Fi port never answers again.
+    cli.dead_serials = {OLD_WIFI}
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: cli.probe_calls == 1, timeout=5000)
+    qtbot.waitUntil(lambda: not page.reconnect_busy, timeout=5000)
+    assert page.undo_button.isHidden() is True
+    assert "Conectar de nuevo" in page.status_label.text()
+    assert page.connect_again_button.isHidden() is False
+
+    # Connect again: Connect, in reattach mode, finds the phone at a new
+    # address; nothing is recorded before Apply checks it is the same phone.
+    page.connect_again_button.click()
+    assert window.current_page_name == "connect"
+    assert window.connect_page.reattach_back_button.isHidden() is False
+    window.connect_page._finish_connected(NEW_WIFI, Transport.WIFI)
+    assert window.current_page_name == "apply"
+    qtbot.waitUntil(lambda: page.undo_button.isHidden() is False, timeout=5000)
+
+    assert session.serial == NEW_WIFI
+    assert cli.serial == NEW_WIFI
+    assert session.state is SessionState.APPLYING
+    assert page.connect_again_button.isHidden() is True
+    assert len(cli.disable_calls) == 1
+
+    # Undo goes to Done and starts with the dry-run preview.
+    page.undo_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+    window.done_page.undo_button.click()
+    qtbot.waitUntil(lambda: cli.dry_run_calls == 1, timeout=5000)
+
+
+def test_connect_again_finds_another_phone_keeps_the_old_address(qtbot):
+    cli = FakeCommonCli(status="wifi_dropped")
+    window = common_window(
+        qtbot, cli, count=7, transport=Transport.WIFI, serial=OLD_WIFI
+    )
+    start_round(qtbot, window)
+    page = window.apply_page
+
+    page.connect_again_button.click()
+    cli.probe_result = probe(model="Galaxy A15", build="UP1A.231005.007")
+    window.connect_page._finish_connected("usb-other", Transport.USB)
+    qtbot.waitUntil(lambda: cli.probe_calls == 1, timeout=5000)
+    qtbot.waitUntil(lambda: not page.reconnect_busy, timeout=5000)
+
+    assert page.undo_button.isHidden() is True
+    assert "sigue sin ser el móvil" in page.status_label.text()
+    assert window.context.session.serial == OLD_WIFI
+    assert cli.serial == OLD_WIFI
+
+
+def test_connect_again_back_returns_to_the_round(qtbot):
+    cli = FakeCommonCli(status="wifi_dropped")
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    window.apply_page.connect_again_button.click()
+    assert window.current_page_name == "connect"
+
+    window.connect_page.reattach_back_button.click()
+
+    assert window.current_page_name == "apply"
+    assert window.connect_page.reattach_back_button.isHidden() is True
+    assert window.apply_page.connect_again_button.isHidden() is False
+
+
+def test_refused_answer_asks_again(qtbot, monkeypatch):
+    cli = FakeCommonCli()
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    page = window.restart_check_page
+
+    monkeypatch.setattr(window.apply_page, "continue_common", lambda: False)
+    page.all_good_button.click()
+    assert window.current_page_name == "restart_check"
+    assert page.all_good_button.isEnabled() is True
+    assert page.something_wrong_button.isEnabled() is True
+
+    monkeypatch.setattr(window.apply_page, "stop_common", lambda: False)
+    page.something_wrong_button.click()
+    page.undo_button.click()
+    assert page.undo_button.isHidden() is False
+    assert page.undo_button.isEnabled() is True
+    page.search_button.click()
+    assert page.search_button.isEnabled() is True
+    assert len(cli.disable_calls) == 1

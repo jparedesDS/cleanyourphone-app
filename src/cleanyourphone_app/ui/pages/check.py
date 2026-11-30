@@ -9,7 +9,7 @@ with ``connected`` and then ``checked`` so Backup can never start from a
 half-recorded session.
 
 Every allowed phone is offered the ads path ("only ads and spam") as the
-recommended, primary choice, when the sidecar is CLI 0.5.0 or newer (with an
+primary choice, when the sidecar is CLI 0.5.0 or newer (with an
 older one the page behaves exactly as in app 0.3.0: a single device profile
 advances by itself, documented ones ask). A phone with a device or documented profile also
 sees the profile review as a second choice; nothing auto-advances, so the

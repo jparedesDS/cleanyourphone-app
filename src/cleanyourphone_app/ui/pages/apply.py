@@ -17,9 +17,12 @@ On the common path (wave B) the page runs a :class:`CommonRound`: the first
 batch, then the test restart (``reboot --wait``). An ``ok`` restart hands over
 to the restart-check page (``restart_check_needed``); only its "Todo bien"
 (:meth:`continue_common`) runs the remaining batches. "Algo falla" stops the
-round (:meth:`stop_common`). Any other restart status, including another
-phone (``different_phone``), stops the round here with the plain reason and
-offers "Reconnect"; Undo appears once the same phone answers again. No
+round (:meth:`stop_common`). After the remaining batches the phone restarts
+once more. Any restart status other than ``ok``, including another phone
+(``different_phone``), stops the round here with the plain reason, says that
+the changes can still be undone, and offers "Reconnect" (the old address) and
+"Connect again" (the Connect page, for a new Wi-Fi address or the cable,
+:meth:`check_reattached`). Undo appears once the same phone answers again. No
 further batch ever runs after a stop.
 """
 
@@ -69,6 +72,9 @@ class ApplyPage(Page):
     completed = Signal(object)
     # Common path: the test restart was ok; the int is how many apps are left.
     restart_check_needed = Signal(int)
+    # Common path: the old address does not answer; open Connect to find the
+    # phone again (a new Wi-Fi address, or the USB cable).
+    reconnect_requested = Signal()
 
     def __init__(
         self,
@@ -105,6 +111,9 @@ class ApplyPage(Page):
         self._restart_reason: str | None = None
         self._reconnected = False
         self._reconnecting = False
+        self._restart_final = False
+        # (serial, transport) Connect found; checked before it is adopted.
+        self._pending_address: tuple[str, object] | None = None
 
         self._call = BackgroundCall(self)
         self._call.succeeded.connect(self._apply_succeeded)
@@ -251,6 +260,18 @@ class ApplyPage(Page):
         self.reconnect_button.clicked.connect(self._reconnect)
         self.reconnect_button.hide()
 
+        self.connect_again_button = QPushButton(self)
+        self.connect_again_button.setObjectName("apply_connect_again_button")
+        self.connect_again_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.connect_again_button.clicked.connect(self._connect_again)
+        self.connect_again_button.hide()
+
+        self.undo_later_label = QLabel(self)
+        self.undo_later_label.setObjectName("apply_undo_later_label")
+        self.undo_later_label.setProperty("role", "muted")
+        self.undo_later_label.setWordWrap(True)
+        self.undo_later_label.hide()
+
         self.wait_label = QLabel(self)
         self.wait_label.setObjectName("apply_wait_label")
         self.wait_label.setProperty("role", "warning")
@@ -261,6 +282,7 @@ class ApplyPage(Page):
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(10)
         actions.addWidget(self.reconnect_button)
+        actions.addWidget(self.connect_again_button)
         actions.addWidget(self.undo_button)
         actions.addStretch(1)
         actions.addWidget(self.stop_button)
@@ -278,6 +300,7 @@ class ApplyPage(Page):
         layout.addWidget(self.remaining_label)
         layout.addWidget(self.stopping_label)
         layout.addWidget(self.error_label)
+        layout.addWidget(self.undo_later_label)
         layout.addWidget(self.wait_label)
         layout.addLayout(actions)
 
@@ -544,6 +567,7 @@ class ApplyPage(Page):
     def _show_restart_failure(self, result: ApplyResult) -> None:
         """The test restart did not end ``ok``: the round stops for good."""
         self._restart_reason = result.restart_status or "unknown"
+        self._restart_final = result.final_restart
         self._reconnected = False
         self._error_key = None
         self._render_restart_failure()
@@ -566,21 +590,59 @@ class ApplyPage(Page):
         key = f"apply.restart_reason.{reason}"
         if not self.context.translator.has(key):
             key = "apply.restart_reason.unknown"
-        self.error_label.setText(
-            f"{self.tr(key)} {self.tr('apply.restart_stopped')}"
+        stopped = (
+            "apply.restart_final_stopped"
+            if self._restart_final
+            else "apply.restart_stopped"
         )
+        self.error_label.setText(f"{self.tr(key)} {self.tr(stopped)}")
         self.error_label.setAccessibleName(self.error_label.text())
 
+    @property
+    def restart_failed(self) -> bool:
+        """The common round stopped at a restart that did not end ``ok``."""
+        return self._restart_reason is not None
+
     def _reconnect(self, checked: bool = False) -> None:
-        """Read-only: is the phone that was being cleaned answering again?"""
+        """Read-only: is the phone answering again at its old address?"""
         if self._restart_reason is None or self._reconnecting:
             return
-        cli = self._cli
+        self._start_reconnect_probe()
+
+    def _connect_again(self, checked: bool = False) -> None:
+        """The old address is gone: find the phone again on Connect."""
+        if self._restart_reason is None or self._reconnecting:
+            return
+        self.reconnect_requested.emit()
+
+    def check_reattached(self, serial: str, transport: object) -> bool:
+        """Connect found a phone at ``serial``: is it the one being cleaned?
+
+        The CLI is pointed at the new address only for this read-only probe;
+        the session adopts it only when the probe matches the phone of this
+        round. Otherwise the CLI goes back to the session's address.
+        """
+        if self._restart_reason is None or self._reconnecting:
+            return False
+        if not isinstance(serial, str) or not serial.strip():
+            return False
+        self._pending_address = (serial, transport)
+        self._cli.set_serial(serial)
+        self._start_reconnect_probe()
+        return True
+
+    def _start_reconnect_probe(self) -> None:
         self._set_status("apply.reconnecting")
         self._reconnecting = True
-        if not self._reconnect_call.start(cli.probe):
+        if not self._reconnect_call.start(self._cli.probe):
             self._reconnecting = False
+            self._drop_pending_address()
         self._update_actions()
+
+    def _drop_pending_address(self) -> None:
+        if self._pending_address is not None:
+            self._pending_address = None
+            self._cli.set_serial(self.context.session.serial)
 
     def _reconnect_finished(self) -> None:
         self._reconnecting = False
@@ -588,12 +650,23 @@ class ApplyPage(Page):
 
     def _reconnect_succeeded(self, result: object) -> None:
         if not isinstance(result, ProbeData):
+            self._drop_pending_address()
             self._set_status("apply.reconnect_failed")
             return
         if not _same_phone(self.context.session.probe, result):
+            self._drop_pending_address()
             self._reconnected = False
             self._set_status("apply.reconnect_other")
             return
+        pending = self._pending_address
+        self._pending_address = None
+        if pending is not None:
+            try:
+                self.context.session.reattach(*pending)
+            except (SessionError, ValueError, TypeError):
+                self._cli.set_serial(self.context.session.serial)
+                self._set_status("apply.reconnect_failed")
+                return
         self._reconnected = True
         self._set_status("apply.reconnect_ok")
 
@@ -601,6 +674,7 @@ class ApplyPage(Page):
         logging.getLogger(LOGGER_NAME).warning(
             "reconnect probe failed: %s", type(error).__name__
         )
+        self._drop_pending_address()
         self._set_status("apply.reconnect_failed")
 
     def _record_batch(self) -> None:
@@ -759,8 +833,12 @@ class ApplyPage(Page):
 
     def _update_actions(self) -> None:
         restart_failed = self._restart_reason is not None
-        self.reconnect_button.setVisible(restart_failed and not self._busy)
+        lost = restart_failed and not self._reconnected
+        self.reconnect_button.setVisible(lost and not self._busy)
         self.reconnect_button.setEnabled(not self._reconnecting)
+        self.connect_again_button.setVisible(lost and not self._busy)
+        self.connect_again_button.setEnabled(not self._reconnecting)
+        self.undo_later_label.setVisible(restart_failed and not self._busy)
         if restart_failed:
             self.undo_button.setVisible(self._undo_offered() and not self._busy)
         can_start = (
@@ -832,6 +910,8 @@ class ApplyPage(Page):
         self._round = None
         self._restart_check_pending = False
         self._restart_reason = None
+        self._restart_final = False
+        self._pending_address = None
         self._reconnected = False
         self._reconnecting = False
         self._busy = False
@@ -856,6 +936,8 @@ class ApplyPage(Page):
         self.stopping_label.hide()
         self.undo_button.hide()
         self.reconnect_button.hide()
+        self.connect_again_button.hide()
+        self.undo_later_label.hide()
         self.stop_button.hide()
         self.status_label.clear()
         self.package_list.clear()
@@ -879,6 +961,8 @@ class ApplyPage(Page):
         self.stop_button.setText(self.tr("apply.stop_after_batch"))
         self.undo_button.setText(self.tr("apply.undo_all"))
         self.reconnect_button.setText(self.tr("apply.reconnect"))
+        self.connect_again_button.setText(self.tr("apply.connect_again"))
+        self.undo_later_label.setText(self.tr("apply.undo_later"))
         self.stopping_label.setText(self.tr("apply.stopping"))
         self._render_batch()
         if self._status_key is not None:
@@ -899,6 +983,8 @@ class ApplyPage(Page):
         self.stop_button.setAccessibleName(self.stop_button.text())
         self.undo_button.setAccessibleName(self.undo_button.text())
         self.reconnect_button.setAccessibleName(self.reconnect_button.text())
+        self.connect_again_button.setAccessibleName(self.connect_again_button.text())
+        self.undo_later_label.setAccessibleName(self.undo_later_label.text())
 
 
 def _same_phone(before: object, after: ProbeData) -> bool:

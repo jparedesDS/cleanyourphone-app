@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -119,3 +120,12 @@ def test_every_connect_event_and_qr_key_exists_in_both_languages():
     }
     assert wanted <= en.keys()
     assert wanted <= es.keys()
+
+
+def test_no_copy_says_recommended():
+    # A "Recommended" label would imply a list is safe for every phone.
+    pattern = re.compile(r"recommended|recomendad[oa]s?\b", re.IGNORECASE)
+    for name in ("en.json", "es.json"):
+        catalog = json.loads((CATALOG_DIR / name).read_text(encoding="utf-8"))
+        offenders = [key for key, value in catalog.items() if pattern.search(value)]
+        assert offenders == [], (name, offenders)

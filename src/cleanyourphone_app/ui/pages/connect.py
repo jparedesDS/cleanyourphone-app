@@ -134,9 +134,13 @@ class ConnectPage(Page):
     """Pair by QR or code, or use USB, then hand the phone to the check page."""
 
     _connect_event = Signal(object)
+    # Reattach mode (a stopped common round): the phone found, and "Back".
+    reattached = Signal(str, object)
+    reattach_cancelled = Signal()
 
     def __init__(self, context: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(context, parent)
+        self._reattach = False
         self._services: MdnsServices | None = None
         self._error_key: str | None = None
         self._success_key: str | None = None
@@ -275,6 +279,13 @@ class ConnectPage(Page):
         layout.addWidget(self.success_label)
         layout.addLayout(failure_row)
 
+        self.reattach_back_button = QPushButton(content)
+        self.reattach_back_button.setObjectName("connect_reattach_back_button")
+        self.reattach_back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reattach_back_button.clicked.connect(self._cancel_reattach)
+        self.reattach_back_button.hide()
+        layout.addWidget(self.reattach_back_button)
+
         self.scroll.setWidget(content)
         outer.addWidget(self.scroll)
 
@@ -390,6 +401,26 @@ class ConnectPage(Page):
 
     # ---------------------------------------------------------------- helpers
 
+    def start_reattach(self) -> None:
+        """Find the phone of a stopped round again (after a restart).
+
+        The next phone Connect finds is reported with ``reattached`` instead
+        of being recorded in the session and sent to Check: the round's page
+        first checks that it is the same phone.
+        """
+        self._reattach = True
+        self.next_page = None
+        self.reattach_back_button.show()
+
+    def _cancel_reattach(self, checked: bool = False) -> None:
+        """Back to the stopped round without a phone."""
+        if not self._reattach:
+            return
+        self._cancel_connect()
+        self._reattach = False
+        self.reattach_back_button.hide()
+        self.reattach_cancelled.emit()
+
     def select_tab(self, mode: str) -> None:
         """Show the Wi-Fi QR (0), Wi-Fi code (1) or USB (2) tab."""
         if mode == "usb":
@@ -415,6 +446,9 @@ class ConnectPage(Page):
     def _record(
         self, serial: str, transport: Transport, hints: tuple | None = None
     ) -> bool:
+        if self._reattach:
+            # Nothing is recorded yet: the round checks the phone first.
+            return True
         try:
             self.context.session.attach(serial, transport)
             self.context.cli.set_serial(serial)
@@ -620,7 +654,17 @@ class ConnectPage(Page):
             return
         self._hide_failure_controls()
         self._show_success("connect.connected")
+        if self._finish_reattach(serial, Transport.WIFI):
+            return
         self._go("check")
+
+    def _finish_reattach(self, serial: str, transport: Transport) -> bool:
+        if not self._reattach:
+            return False
+        self._reattach = False
+        self.reattach_back_button.hide()
+        self.reattached.emit(serial, transport)
+        return True
 
     def _connect_usb(self) -> None:
         if self._busy and self._task == "connect_qr":
@@ -738,6 +782,8 @@ class ConnectPage(Page):
         self.device_combo.hide()
         self._hide_failure_controls()
         self._show_success("connect.connected")
+        if self._finish_reattach(serial, transport):
+            return
         self._go("check")
 
     def _choose_device(self, event: ConnectEvent) -> None:
@@ -826,6 +872,8 @@ class ConnectPage(Page):
     # ------------------------------------------------------------ translation
 
     def retranslate(self) -> None:
+        self.reattach_back_button.setText(self.tr("common.back"))
+        self.reattach_back_button.setAccessibleName(self.tr("common.back"))
         self.title_label.setText(self.tr("connect.title"))
         self.body_label.setText(self.tr("connect.body"))
         self.help_label.setText(
