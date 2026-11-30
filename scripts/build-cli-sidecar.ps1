@@ -19,7 +19,7 @@
     sidecar call with CREATE_NO_WINDOW so no console window flashes.
 
 .PARAMETER CliVersion
-    Git tag of the CLI to build. The app ships v0.3.4.
+    Git tag of the CLI to build. The app ships v0.6.0.
 
 .PARAMETER ExpectedVersion
     The exact `--version` line the frozen sidecar must print.
@@ -35,10 +35,10 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$CliVersion = "v0.3.4",
+    [string]$CliVersion = "v0.6.0",
     [string]$RepoUrl = "https://github.com/jparedesDS/cleanyourphone",
-    [string]$ExpectedVersion = "CleanYourPhone 0.3.4",
-    [int]$ExpectedProfiles = 157,
+    [string]$ExpectedVersion = "CleanYourPhone 0.6.0",
+    [int]$ExpectedProfiles = 176,
     [string]$Python = "python",
     [switch]$Force
 )

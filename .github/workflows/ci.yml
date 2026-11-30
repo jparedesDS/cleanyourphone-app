@@ -41,7 +41,7 @@ jobs:
         run: |
           $version = dist\CleanYourPhone\resources\cli\cleanyourphone.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($version -ne "CleanYourPhone 0.3.4") {
+          if ($version -ne "CleanYourPhone 0.6.0") {
             throw "Unexpected sidecar version: $version"
           }
 
@@ -59,7 +59,7 @@ jobs:
           $env:CLEANYOURPHONE_PROFILES = "dist\CleanYourPhone\resources\profiles"
           $validation = dist\CleanYourPhone\resources\cli\cleanyourphone.exe validate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($validation -notmatch "OK: 157 profile\(s\) valid") {
+          if ($validation -notmatch "OK: 176 profile\(s\) valid") {
             throw "Unexpected validate output: $validation"
           }
 

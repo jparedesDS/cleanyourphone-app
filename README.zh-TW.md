@@ -151,9 +151,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 
 指令碼會：
 
-1. clone 固定的 CLI 標籤（`v0.3.4`）；
+1. clone 固定的 CLI 標籤（`v0.6.0`）；
 2. 將 CLI 凍結為 onedir sidecar；
-3. 準備 157 個設定檔；
+3. 準備 176 個設定檔；
 4. 凍結 PySide6 應用程式；
 5. 對兩個執行檔進行 smoke test；
 6. 編譯每位使用者的安裝程式。

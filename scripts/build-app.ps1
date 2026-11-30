@@ -29,8 +29,8 @@
 [CmdletBinding()]
 param(
     [string]$Python = "python",
-    [string]$ExpectedSidecarVersion = "CleanYourPhone 0.3.4",
-    [int]$ExpectedProfiles = 157,
+    [string]$ExpectedSidecarVersion = "CleanYourPhone 0.6.0",
+    [int]$ExpectedProfiles = 176,
     [switch]$SkipSidecar,
     [switch]$SkipInstaller
 )

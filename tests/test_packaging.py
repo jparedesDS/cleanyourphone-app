@@ -43,7 +43,7 @@ def read(path: Path) -> str:
 def test_sidecar_build_pins_the_cli_tag_and_builds_a_onedir_exe():
     script = read(SIDECAR_SCRIPT)
     assert "https://github.com/jparedesDS/cleanyourphone" in script
-    assert "v0.3.4" in script
+    assert "v0.6.0" in script
     assert "v0.2.3" not in script
     assert ".build/cli-src" in script
     assert ".build/cli-venv" in script
@@ -52,8 +52,8 @@ def test_sidecar_build_pins_the_cli_tag_and_builds_a_onedir_exe():
     assert "--name" in script and "cleanyourphone" in script
     assert "Lib/site-packages" in script
     assert "profiles" in script
-    assert "CleanYourPhone 0.3.4" in script
-    assert "157" in script
+    assert "CleanYourPhone 0.6.0" in script
+    assert "176" in script
 
 
 def test_app_build_runs_the_sidecar_then_the_installer():
@@ -63,7 +63,7 @@ def test_app_build_runs_the_sidecar_then_the_installer():
     assert "installer.iss" in script
     assert "ISCC" in script
     assert "CleanYourPhone.exe" in script
-    assert "CleanYourPhone 0.3.4" in script
+    assert "CleanYourPhone 0.6.0" in script
     assert "CleanYourPhone-Setup-0.5.0.exe" in script
 
 
@@ -123,7 +123,7 @@ def test_ci_builds_smokes_and_uploads_the_installer():
     assert "build-app.ps1" in workflow
     assert r"dist\CleanYourPhone\resources\cli\cleanyourphone.exe --version" in workflow
     assert r"dist\CleanYourPhone\CleanYourPhone.exe --version" in workflow
-    assert "CleanYourPhone 0.3.4" in workflow
+    assert "CleanYourPhone 0.6.0" in workflow
     assert "CleanYourPhone 0.2.3" not in workflow
     assert "CleanYourPhone app 0.3.0" not in workflow
     assert "CleanYourPhone app 0.5.0" in workflow
@@ -199,10 +199,10 @@ def test_app_spec_bundles_the_ads_catalog_when_staged():
 
 def test_app_build_validate_smoke_uses_the_expected_profiles_parameter():
     script = read(APP_SCRIPT)
-    assert re.search(r"\[int\]\$ExpectedProfiles\s*=\s*157", script)
+    assert re.search(r"\[int\]\$ExpectedProfiles\s*=\s*176", script)
     # The smoke check reads the parameter; the count is not hard-coded.
     assert r"OK: $ExpectedProfiles profile\(s\) valid" in script
-    assert "OK: 157 profile" not in script
+    assert "OK: 176 profile" not in script
 
 
 def test_app_build_smoke_test_points_the_sidecar_at_the_bundled_catalog():
@@ -255,14 +255,14 @@ def test_built_sidecar_reports_the_pinned_version():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "CleanYourPhone 0.3.4"
+    assert result.stdout.strip() == "CleanYourPhone 0.6.0"
 
 
 @pytest.mark.skipif(
     not SIDECAR_EXE.is_file() or not BUNDLED_PROFILES.is_dir(),
     reason="sidecar and profiles have not been built",
 )
-def test_built_sidecar_validates_157_profiles():
+def test_built_sidecar_validates_176_profiles():
     result = subprocess.run(
         [str(SIDECAR_EXE), "validate"],
         capture_output=True,
@@ -271,7 +271,7 @@ def test_built_sidecar_validates_157_profiles():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "157 profile(s) valid" in result.stdout
+    assert "176 profile(s) valid" in result.stdout
 
 
 @pytest.mark.skipif(not APP_EXE.is_file(), reason="app has not been built")
@@ -294,6 +294,10 @@ def test_installer_artifact_exists():
 def _sidecar_env() -> dict[str, str]:
     env = dict(os.environ)
     env["CLEANYOURPHONE_PROFILES"] = str(BUNDLED_PROFILES)
+    catalog = BUNDLED_PROFILES.parent / "catalog"
+    if (catalog / "ads.json").is_file():
+        # The app passes the bundled catalog to the frozen sidecar the same way.
+        env["CLEANYOURPHONE_CATALOG"] = str(catalog)
     return env
 
 

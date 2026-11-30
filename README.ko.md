@@ -155,7 +155,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 
 스크립트가 하는 일:
 
-1. 고정된 CLI 태그(`v0.3.4`)를 클론합니다.
+1. 고정된 CLI 태그(`v0.6.0`)를 클론합니다.
 2. CLI를 onedir sidecar로 동결합니다.
 3. 157개 프로필을 준비합니다.
 4. PySide6 앱을 동결합니다.

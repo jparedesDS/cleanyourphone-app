@@ -185,9 +185,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 
 El script:
 
-1. clona el tag fijado de la CLI (`v0.3.4`);
+1. clona el tag fijado de la CLI (`v0.6.0`);
 2. congela la CLI como sidecar onedir;
-3. prepara los 157 perfiles;
+3. prepara los 176 perfiles;
 4. congela la app de PySide6;
 5. hace un smoke test de los dos ejecutables;
 6. compila el instalador por usuario.
