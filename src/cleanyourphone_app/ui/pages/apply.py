@@ -1036,14 +1036,19 @@ class ApplyPage(Page):
 def _same_phone(before: object, after: ProbeData) -> bool:
     """The phone that answers is the one the session was cleaning.
 
-    The CLI's journal is keyed by ``adb.device_key``, which the probe does
-    not carry; model and build are compared so Undo is never offered while
+    The CLI's journal is keyed by ``adb.device_key``. When both probes carry
+    that key it must match; an older CLI does not report it, and then model
+    and build are all that is compared, so Undo is never offered while
     another phone is attached.
     """
     if not isinstance(before, ProbeData):
         return False
     fields = ("brand", "model", "device", "build", "fingerprint")
-    return all(getattr(before, f) == getattr(after, f) for f in fields)
+    if not all(getattr(before, f) == getattr(after, f) for f in fields):
+        return False
+    if before.device_key and after.device_key:
+        return before.device_key == after.device_key
+    return True
 
 
 def remaining_text(

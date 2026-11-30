@@ -114,6 +114,13 @@ def test_plan_row_defaults_missing_text_fields():
     assert row.reason == ""
 
 
+def test_probe_device_key_is_optional_and_lenient():
+    assert ProbeData.from_dict(probe_payload()).device_key == ""
+    assert ProbeData.from_dict(probe_payload(device_key=None)).device_key == ""
+    assert ProbeData.from_dict(probe_payload(device_key=7)).device_key == ""
+    assert ProbeData.from_dict(probe_payload(device_key="abc123")).device_key == "abc123"
+
+
 def probe_payload(**overrides):
     payload = {
         "brand": "Google",

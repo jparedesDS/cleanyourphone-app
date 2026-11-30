@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 from pathlib import Path
 
@@ -1193,3 +1194,22 @@ def test_profile_path_done_never_shows_the_ads_manual_card(qtbot):
     assert context.session.path == "profile"
     assert page.manual_card.isVisibleTo(page) is False
     assert page.count_label.text().endswith("apps desactivadas")
+
+
+def test_same_phone_compares_device_key_when_both_probes_report_it():
+    pinned = dataclasses.replace(probe(), device_key="key-a")
+    same = dataclasses.replace(probe(), device_key="key-a")
+    other = dataclasses.replace(probe(), device_key="key-b")
+    assert apply_page_module._same_phone(pinned, same) is True
+    assert apply_page_module._same_phone(pinned, other) is False
+
+
+def test_same_phone_without_a_device_key_keeps_the_old_checks():
+    keyed = dataclasses.replace(probe(), device_key="key-a")
+    assert apply_page_module._same_phone(probe(), probe()) is True
+    assert apply_page_module._same_phone(probe(), keyed) is True
+    assert apply_page_module._same_phone(keyed, probe()) is True
+    different_build = dataclasses.replace(probe(), build="OTHER")
+    assert apply_page_module._same_phone(probe(), different_build) is False
+    key_cannot_override = dataclasses.replace(keyed, build="OTHER")
+    assert apply_page_module._same_phone(keyed, key_cannot_override) is False

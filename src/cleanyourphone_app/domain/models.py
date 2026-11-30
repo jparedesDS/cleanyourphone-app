@@ -102,6 +102,11 @@ def _battery(value: Any) -> dict:
     return dict(value)
 
 
+def _device_key(value: Any) -> str:
+    """The optional ``device_key``; anything but a non-empty string means unknown."""
+    return value.strip() if isinstance(value, str) else ""
+
+
 @dataclass(frozen=True)
 class ProbeData:
     brand: str
@@ -119,6 +124,8 @@ class ProbeData:
     documented_profiles: tuple[str, ...] = ()
     auto_apply_profiles: tuple[str, ...] = ()
     reference_profiles: tuple[str, ...] = ()
+    # Hash of the phone's identity from newer CLIs; empty when not reported.
+    device_key: str = ""
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> ProbeData:
@@ -146,6 +153,7 @@ class ProbeData:
             reference_profiles=_profile_ids(
                 payload.get("reference_profiles"), "probe.reference_profiles"
             ),
+            device_key=_device_key(payload.get("device_key")),
         )
 
 
