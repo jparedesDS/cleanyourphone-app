@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from enum import StrEnum
 from pathlib import Path
 
-from .models import ProbeData
+from .models import Hint, ProbeData
 from .support import SupportedDecision
 
 PATHS: tuple[str, ...] = ("profile", "ads")
@@ -102,6 +102,7 @@ class SessionController:
         self.path: str = "profile"
         self.ads_actions: tuple[tuple[str, str], ...] = ()
         self.manual_steps: tuple[tuple[str, str, str], ...] = ()
+        self.hints: tuple[Hint, ...] = ()
         self.completed_batches = 0
         self.blocked_reason: str | None = None
         self.blocked_link: str | None = None
@@ -136,6 +137,13 @@ class SessionController:
         """Choose the transport, or confirm the one already pinned."""
         self.transport = self._require_transport(transport)
         return transport
+
+    def set_hints(self, hints: Iterable[Hint]) -> None:
+        """Keep the brand hints the connect step reported for this phone."""
+        checked = tuple(hints)
+        if not all(isinstance(hint, Hint) for hint in checked):
+            raise TypeError("hints must be Hint objects")
+        self.hints = checked
 
     def attach(self, serial: str, transport: Transport) -> None:
         """Pin the device found by the connection page before it is probed.
@@ -279,6 +287,7 @@ class SessionController:
         self.path = "profile"
         self.ads_actions = ()
         self.manual_steps = ()
+        self.hints = ()
         self.completed_batches = 0
         self.blocked_reason = None
         self.blocked_link = None

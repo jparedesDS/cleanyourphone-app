@@ -8,6 +8,7 @@ from .blocked import SAFETY_DOCS_URL, BlockedPage
 from .check import CheckPage
 from .connect import ConnectPage
 from .done import DonePage
+from .guides import GuidesPage
 from .review import ReviewPage
 from .setup import ANDROID_SDK_TERMS_URL, SetupPage
 from .welcome import WelcomePage
@@ -22,6 +23,7 @@ __all__ = [
     "CheckPage",
     "ConnectPage",
     "DonePage",
+    "GuidesPage",
     "Page",
     "ReviewPage",
     "SetupPage",

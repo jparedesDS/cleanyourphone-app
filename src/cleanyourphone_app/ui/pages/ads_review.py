@@ -426,10 +426,18 @@ class AdsReviewPage(Page):
         self.finish_button.clicked.connect(self._finish_manual_only)
         self.finish_button.hide()
 
+        self.guides_button = QPushButton(self)
+        self.guides_button.setObjectName("ads_review_guides_button")
+        self.guides_button.setFlat(True)
+        self.guides_button.setMinimumHeight(_TARGET_HEIGHT)
+        self.guides_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.guides_button.clicked.connect(lambda checked=False: self._go("guides"))
+
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(10)
         actions.addWidget(self.retry_button)
+        actions.addWidget(self.guides_button)
         actions.addStretch(1)
         actions.addWidget(self.apply_button)
         actions.addWidget(self.finish_button)
@@ -699,6 +707,8 @@ class AdsReviewPage(Page):
         self.retry_button.setText(self.tr("ads_review.retry"))
         self.manual_only_label.setText(self.tr("ads_review.manual_only"))
         self.finish_button.setText(self.tr("ads_review.finish"))
+        self.guides_button.setText(self.tr("ads_review.guides_button"))
+        self.guides_button.setAccessibleName(self.guides_button.text())
         if self._error_key is not None:
             self.error_label.setText(self.tr(self._error_key))
         for widget in self.row_widgets.values():

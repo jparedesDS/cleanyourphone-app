@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from cleanyourphone_app.domain.models import ProbeData
+from cleanyourphone_app.domain.models import Hint, ProbeData
 from cleanyourphone_app.domain.session import SessionError, Transport
 from cleanyourphone_app.domain.support import SupportedDecision, decide_support
 from cleanyourphone_app.services.logging import LOGGER_NAME
@@ -95,6 +95,19 @@ class CheckPage(Page):
         self.documented_label.setProperty("role", "warning")
         self.documented_label.setWordWrap(True)
         self.documented_label.hide()
+
+        self.hints_card = QFrame(self)
+        self.hints_card.setObjectName("check_hints_card")
+        self.hints_layout = QVBoxLayout(self.hints_card)
+        self.hints_layout.setContentsMargins(16, 12, 16, 12)
+        self.hints_layout.setSpacing(6)
+        self.hints_title_label = QLabel(self.hints_card)
+        self.hints_title_label.setObjectName("check_hints_title")
+        self.hints_title_label.setProperty("role", "warning")
+        self.hints_title_label.setWordWrap(True)
+        self.hints_layout.addWidget(self.hints_title_label)
+        self.hint_labels: list[QLabel] = []
+        self.hints_card.hide()
 
         details = QWidget(self)
         self.details = details
@@ -214,6 +227,7 @@ class CheckPage(Page):
         layout.addWidget(self.title_label)
         layout.addWidget(self.body_label)
         layout.addWidget(self.documented_label)
+        layout.addWidget(self.hints_card)
         layout.addWidget(details)
         layout.addWidget(self.ads_card)
         layout.addWidget(self.or_profile_label)
@@ -271,6 +285,7 @@ class CheckPage(Page):
         self.documented_label.hide()
         self.ads_card.hide()
         self.or_profile_label.hide()
+        self.hints_card.hide()
         self.continue_button.setText(self.tr("check.continue"))
         for label in (
             self.model_label,
@@ -289,6 +304,7 @@ class CheckPage(Page):
         self._probe = result
         self.context.last_probe = result
         self._show_probe_details(result)
+        self._render_hints()
         decision = decide_support(result)
         if not decision.allowed:
             self._block(decision)
@@ -446,6 +462,7 @@ class CheckPage(Page):
             self.documented_label.hide()
             self.ads_card.hide()
             self.or_profile_label.hide()
+            self.hints_card.hide()
         else:
             self.busy_label.hide()
         self._update_continue_enabled()
@@ -460,6 +477,33 @@ class CheckPage(Page):
         self._error_key = None
         self.error_label.clear()
         self.error_label.hide()
+
+    def hint_text(self, hint: Hint) -> str:
+        """The app's own words for a known hint code, the CLI text otherwise."""
+        key = f"hint.{hint.code}"
+        if self.context.translator.has(key):
+            return self.tr(key)
+        return hint.message
+
+    def _render_hints(self) -> None:
+        """Show the brand hints the connect step reported, in plain words."""
+        for label in self.hint_labels:
+            self.hints_layout.removeWidget(label)
+            label.setParent(None)
+            label.deleteLater()
+        self.hint_labels = []
+        hints = tuple(self.context.session.hints)
+        self.hints_title_label.setText(self.tr("check.hints_title"))
+        self.hints_title_label.setAccessibleName(self.hints_title_label.text())
+        for index, hint in enumerate(hints):
+            label = QLabel(f"• {self.hint_text(hint)}", self.hints_card)
+            label.setObjectName(f"check_hint_{index}")
+            label.setProperty("role", "body")
+            label.setWordWrap(True)
+            label.setAccessibleName(label.text())
+            self.hints_layout.addWidget(label)
+            self.hint_labels.append(label)
+        self.hints_card.setVisible(bool(hints) and self._probe is not None)
 
     def _show_probe_details(self, probe: ProbeData) -> None:
         model = " ".join(part for part in (probe.brand, probe.model) if part)
@@ -514,6 +558,7 @@ class CheckPage(Page):
             self.error_label.setText(self.tr(self._error_key))
         if isinstance(self._probe, ProbeData):
             self._show_probe_details(self._probe)
+        self._render_hints()
 
         self.title_label.setAccessibleName(self.title_label.text())
         self.body_label.setAccessibleName(self.body_label.text())

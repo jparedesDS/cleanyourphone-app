@@ -47,6 +47,7 @@ from cleanyourphone_app.services.updates import (
 )
 from cleanyourphone_app.ui.dialogs import FeedbackDialog
 from cleanyourphone_app.ui.pages.ads_review import AdsReviewPage
+from cleanyourphone_app.ui.pages.guides import GuidesPage
 from cleanyourphone_app.ui.pages.apply import ApplyPage
 from cleanyourphone_app.ui.pages.backup import BackupPage
 from cleanyourphone_app.ui.pages.blocked import SAFETY_DOCS_URL, BlockedPage
@@ -75,6 +76,7 @@ FLOW_PAGES: tuple[str, ...] = (
 PAGE_NAMES: tuple[str, ...] = (
     *FLOW_PAGES,
     "ads_review",
+    "guides",
     "blocked",
     "error",
     "setup",
@@ -95,6 +97,7 @@ STEP_FOR_PAGE: dict[str, str] = {
     "ads_review": "review",
     "apply": "apply",
     "done": "done",
+    "guides": "done",
     "setup": "welcome",
 }
 
@@ -161,6 +164,9 @@ class MainWindow(QMainWindow):
         self.backup_page: BackupPage | None = None
         self.review_page: ReviewPage | None = None
         self.ads_review_page: AdsReviewPage | None = None
+        self.guides_page: GuidesPage | None = None
+        self._current_page = "welcome"
+        self._guides_return = "done"
         self.apply_page: ApplyPage | None = None
         self.done_page: DonePage | None = None
         self.blocked_page: BlockedPage | None = None
@@ -372,6 +378,10 @@ class MainWindow(QMainWindow):
         self.register_page("done", self.done_page)
         if self.ads_review_page is not None:
             self.ads_review_page.finished_manual.connect(self._present_done)
+
+        self.guides_page = GuidesPage(self.context)
+        self.guides_page.back_requested.connect(self._leave_guides)
+        self.register_page("guides", self.guides_page)
 
         self.blocked_page = BlockedPage(self.context)
         self.blocked_page.restart_requested.connect(self._restart_after_block)
@@ -640,7 +650,10 @@ class MainWindow(QMainWindow):
             raise KeyError(
                 f"unknown page {name!r}; register it before navigating to it"
             )
+        if canonical == "guides" and self._current_page != "guides":
+            self._guides_return = self._current_page
         self.stack.setCurrentWidget(page)
+        self._current_page = canonical
         if canonical == "blocked":
             reason = self.context.session.blocked_reason
             link = self.context.session.blocked_link
@@ -658,6 +671,13 @@ class MainWindow(QMainWindow):
             return
         page.show_blocked(reason, link)
 
+    def _leave_guides(self) -> None:
+        """Return to the page that opened the guides (ads review or Done)."""
+        target = self._guides_return
+        if target not in self._pages or target == "guides":
+            target = "done"
+        self.show_page(target)
+
     def _restart_after_block(self) -> None:
         """Throw away the blocked session before returning to Welcome."""
         try:
@@ -674,6 +694,7 @@ class MainWindow(QMainWindow):
             self.backup_page,
             self.review_page,
             self.ads_review_page,
+            self.guides_page,
             self.apply_page,
             self.done_page,
         ):
@@ -740,6 +761,7 @@ class MainWindow(QMainWindow):
             self.backup_page,
             self.review_page,
             self.ads_review_page,
+            self.guides_page,
             self.apply_page,
             self.done_page,
         ):

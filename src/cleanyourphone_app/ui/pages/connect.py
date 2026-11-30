@@ -412,10 +412,13 @@ class ConnectPage(Page):
     def _adb_info(self) -> AdbInfo | None:
         return self.context.adb_info or self.context.locate_adb()
 
-    def _record(self, serial: str, transport: Transport) -> bool:
+    def _record(
+        self, serial: str, transport: Transport, hints: tuple = ()
+    ) -> bool:
         try:
             self.context.session.attach(serial, transport)
             self.context.cli.set_serial(serial)
+            self.context.session.set_hints(hints)
         except (SessionError, ValueError, TypeError):
             self._show_error("connect.failed")
             return False
@@ -718,10 +721,12 @@ class ConnectPage(Page):
             transport = Transport(event.transport or "")
         except ValueError:
             transport = Transport.WIFI if self._method == "qr" else Transport.USB
-        self._finish_connected(serial, transport)
+        self._finish_connected(serial, transport, event.hints)
 
-    def _finish_connected(self, serial: str, transport: Transport) -> None:
-        if not self._record(serial, transport):
+    def _finish_connected(
+        self, serial: str, transport: Transport, hints: tuple = ()
+    ) -> None:
+        if not self._record(serial, transport, hints):
             self._show_failure_controls(usb_fallback=False)
             return
         self.device_label.hide()

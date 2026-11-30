@@ -343,8 +343,14 @@ class DonePage(Page):
         fallback_layout.addWidget(self.fallback_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.fallback_panel.hide()
 
+        self.guides_button = QPushButton(self)
+        self.guides_button.setObjectName("done_guides_button")
+        self.guides_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.guides_button.clicked.connect(lambda checked=False: self._go("guides"))
+
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
+        actions.addWidget(self.guides_button)
         actions.addStretch(1)
         actions.addWidget(self.undo_button)
 
@@ -855,6 +861,8 @@ class DonePage(Page):
         self.title_label.setText(self.tr("done.title"))
         self.body_label.setText(self.tr("done.body"))
         self.undo_button.setText(self.tr("done.undo_all"))
+        self.guides_button.setText(self.tr("done.guides_button"))
+        self.guides_button.setAccessibleName(self.guides_button.text())
         self.confirm_title_label.setText(self.tr("done.undo_title"))
         self.confirm_body_label.setText(self.tr("done.undo_body"))
         self.dry_run_caption.setText(self.tr("done.undo_dry_run"))
