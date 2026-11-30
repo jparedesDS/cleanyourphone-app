@@ -866,6 +866,11 @@ UNREACHABLE_RESTART: tuple[str, ...] = (
     "different_phone",
 )
 
+# Restart statuses that only lost the connection (Wi-Fi rarely comes back by
+# itself; the phone took longer than the wait). Once the same phone is
+# attached again, the restart counts as done and the round goes on.
+RESUMABLE_RESTART: tuple[str, ...] = ("wifi_dropped", "timeout")
+
 
 class CommonRound:
     """One round of the common path: first batch, test restart, the rest.
@@ -891,6 +896,8 @@ class CommonRound:
         ]
         self.applied: list[str] = []
         self._stage = "new"  # new -> checking -> finished
+        # "test" or "final": the restart that lost the phone, when resumable.
+        self._lost_at: str | None = None
 
     @property
     def total_batches(self) -> int:
@@ -900,6 +907,34 @@ class CommonRound:
     def can_continue(self) -> bool:
         """The test restart was ok and the rest has not run yet."""
         return self._stage == "checking"
+
+    @property
+    def can_resume(self) -> bool:
+        """A restart lost the connection (``wifi_dropped``/``timeout``)."""
+        return self._lost_at is not None
+
+    def resume(self) -> ApplyResult:
+        """The same phone is attached again after a restart that lost it.
+
+        The caller has confirmed it is the round's phone. The restart counts
+        as done: after the test restart the round waits for the restart check
+        again (as on ``ok``); after the final restart the round is complete.
+        The phone is read back either way.
+        """
+        lost = self._lost_at
+        if lost is None:
+            raise RuntimeError("no restart of this round lost the phone")
+        self._lost_at = None
+        if lost == "test":
+            self._stage = "checking"
+            return replace(
+                self._result(completed=False, restart_status="ok"),
+                awaiting_restart_check=True,
+            )
+        return replace(
+            self._result(completed=True, restart_status="ok"),
+            final_restart=True,
+        )
 
     def first(
         self, on_progress: Callable[[ApplyProgress], None] | None = None
@@ -927,7 +962,10 @@ class CommonRound:
         status, message = self._restart(0, on_progress)
         if status != "ok":
             # Not back, not authorized, Wi-Fi gone or another phone: stop the
-            # round; no further batch may run.
+            # round; no further batch may run unless :meth:`resume` is called
+            # for the same phone after a lost connection.
+            if status in RESUMABLE_RESTART:
+                self._lost_at = "test"
             return self._result(
                 completed=False, restart_status=status, restart_message=message
             )
@@ -970,6 +1008,8 @@ class CommonRound:
         # too. A non-ok status is the same stop as after the first batch.
         status, message = self._restart(self.total_batches - 1, on_progress)
         if status != "ok":
+            if status in RESUMABLE_RESTART:
+                self._lost_at = "final"
             return replace(
                 self._result(
                     completed=False, restart_status=status, restart_message=message
@@ -1105,6 +1145,7 @@ __all__ = [
     "ApplyResult",
     "ApplySummary",
     "CommonRound",
+    "RESUMABLE_RESTART",
     "UndoResult",
     "ads_batches",
 ]

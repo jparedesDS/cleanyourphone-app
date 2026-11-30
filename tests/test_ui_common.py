@@ -253,13 +253,18 @@ def test_common_choice_goes_to_backup_on_the_common_path(qtbot):
 # ---------------------------------------------------------------------------
 
 
-def review_page(qtbot, cli: FakeCommonCli, language: str = "es") -> CommonReviewPage:
+def review_page(
+    qtbot,
+    cli: FakeCommonCli,
+    language: str = "es",
+    transport: Transport = Transport.USB,
+) -> CommonReviewPage:
     context = AppContext.fake(
         translator=Translator(language), cli=cli, cli_version=WAVE_B
     )
     session = context.session
-    session.attach(SERIAL, Transport.USB)
-    session.connected(SERIAL, Transport.USB, probe(), None, "device", path="common")
+    session.attach(SERIAL, transport)
+    session.connected(SERIAL, transport, probe(), None, "device", path="common")
     session.checked(probe())
     session.backup_done(BACKUP)
     page = CommonReviewPage(context, cli)
@@ -295,6 +300,28 @@ def test_nothing_pre_ticked(qtbot):
     page.apply_button.click()
     assert page.next_page == "apply"
     assert page.context.session.selected_packages == ("com.common.p1",)
+
+
+def test_review_on_wifi_says_the_app_will_ask_to_reconnect(qtbot):
+    wifi_line = (
+        "Tu móvil está conectado por Wi-Fi: cuando se reinicie, la conexión se "
+        "cortará y la app te pedirá que vuelvas a conectarlo."
+    )
+    usb = review_page(qtbot, FakeCommonCli())
+    assert wifi_line not in usb.restart_note_label.text()
+
+    wifi = review_page(qtbot, FakeCommonCli(), transport=Transport.WIFI)
+    wifi.show()
+    assert wifi.restart_note_label.text().endswith(wifi_line)
+    assert wifi.restart_note_label.text().startswith("La app desactiva primero 5")
+    assert wifi.restart_note_label.accessibleName() == wifi.restart_note_label.text()
+
+    wifi.context.translator.set_language("en")
+    wifi.retranslate()
+    assert wifi.restart_note_label.text().endswith(
+        "Your phone is connected over Wi-Fi: when it restarts, the connection "
+        "drops and the app will ask you to connect it again."
+    )
 
 
 def test_review_never_says_recommended_and_shows_only_low_rows(qtbot):
@@ -431,15 +458,47 @@ def test_something_broke_search_opens_the_wizard(qtbot):
     assert window.context.session.state is SessionState.DONE
 
 
+def test_something_broke_search_shows_an_unsure_search(qtbot):
+    from cleanyourphone_app.domain.models import BisectState
+
+    cli = FakeCommonCli()
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+
+    def bisect(sub: str, last_session: bool = False) -> BisectState:
+        cli.bisect_calls.append(sub)
+        return BisectState.from_dict(
+            {"state": "unsure", "testing": [], "remaining": 0, "steps_left": 0,
+             "culprit": None, "pending": None, "together": [],
+             "dropped": {"kind": "disabled", "package": "com.common.p2", "name": ""}}
+        )
+
+    cli.bisect = bisect
+    page = window.restart_check_page
+    page.something_wrong_button.click()
+    page.search_button.click()
+
+    wizard = window.bisect_page
+    qtbot.waitUntil(lambda: wizard.screen == "unsure", timeout=5000)
+    assert cli.bisect_calls == ["status"]
+    assert "com.common.p2" in wizard.body_label.text()
+    assert wizard.restart_button.isVisibleTo(wizard)
+    assert wizard.abort_button.isVisibleTo(wizard)
+    assert not wizard.start_button.isVisibleTo(wizard)
+
+
 REASONS = {
     "timeout": "El móvil no volvió a tiempo después del reinicio.",
     "unauthorized": "El móvil volvió, pero no está autorizado.",
     "wifi_dropped": "La conexión Wi-Fi se cortó con el reinicio, como suele pasar.",
     "different_phone": "Este no es el mismo móvil.",
 }
+# Statuses that only lost the connection: the same phone back resumes.
+RESUMABLE = ("timeout", "wifi_dropped")
 
 
-@pytest.mark.parametrize("status", sorted(REASONS))
+@pytest.mark.parametrize("status", ["different_phone", "unauthorized"])
 def test_restart_failure_stops_the_round(qtbot, status):
     cli = FakeCommonCli(status=status)
     window = common_window(qtbot, cli, count=7)
@@ -459,6 +518,38 @@ def test_restart_failure_stops_the_round(qtbot, status):
     page.reconnect_button.click()
     qtbot.waitUntil(lambda: page.undo_button.isHidden() is False, timeout=5000)
     assert len(cli.disable_calls) == 1
+    assert window.current_page_name == "apply"
+
+
+@pytest.mark.parametrize("status", RESUMABLE)
+def test_lost_test_restart_then_same_phone_goes_to_the_restart_check(qtbot, status):
+    cli = FakeCommonCli(status=status)
+    cli.later_statuses = ["ok"]
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+
+    page = window.apply_page
+    assert window.current_page_name == "apply"
+    assert REASONS[status] in page.error_label.text()
+    # Not "no more apps": the round goes on once this phone is back.
+    assert "No se desactivará ninguna app más." not in page.error_label.text()
+    assert (
+        "Cuando vuelvas a conectar este mismo móvil, la app seguirá con la ronda."
+        in page.error_label.text()
+    )
+    assert page.undo_button.isHidden() is True
+
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    assert len(cli.disable_calls) == 1
+    assert window.context.write_lock.busy is False
+    assert window.restart_check_page.all_good_button.isEnabled() is True
+
+    window.restart_check_page.all_good_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+    assert len(cli.disable_calls) == 2
+    assert cli.reboot_calls == 2
+    assert window.done_page.count_label.text() == "Apps desactivadas ahora: 7"
 
 
 def test_changed_device_key_stops_the_round(qtbot):
@@ -522,14 +613,48 @@ def test_final_restart_failure_stops_with_the_reason(qtbot):
     assert page.connect_again_button.isHidden() is False
     assert page.undo_later_label.isHidden() is False
     assert page.undo_button.isHidden() is True
+    assert (
+        "Cuando vuelvas a conectar este mismo móvil, la app terminará la ronda."
+        in page.error_label.text()
+    )
+
+    # The same phone answers again: the final restart counts as done.
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+    assert len(cli.disable_calls) == 2
+    assert cli.reboot_calls == 2
+    assert window.context.session.state is SessionState.DONE
+    assert window.done_page.count_label.text() == "Apps desactivadas ahora: 7"
+
+
+def test_final_restart_failure_with_another_phone_never_ends_the_round(qtbot):
+    cli = FakeCommonCli()
+    cli.later_statuses = ["wifi_dropped"]
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    window.restart_check_page.all_good_button.click()
+    qtbot.waitUntil(lambda: window.apply_page.restart_failed, timeout=5000)
+    qtbot.waitUntil(lambda: not window.apply_page.busy, timeout=5000)
+
+    page = window.apply_page
+    cli.probe_result = probe(model="Galaxy A15", build="UP1A.231005.007")
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: cli.probe_calls == 1, timeout=5000)
+    qtbot.waitUntil(lambda: not page.reconnect_busy, timeout=5000)
+    assert window.current_page_name == "apply"
+    assert page.restart_failed is True
+    assert "sigue sin ser el móvil" in page.status_label.text()
+    assert page.undo_button.isHidden() is True
 
 
 OLD_WIFI = "192.168.1.20:37001"
 NEW_WIFI = "192.168.1.20:41555"
 
 
-def test_wifi_drop_old_address_dead_connect_again_then_undo(qtbot):
+def test_wifi_drop_old_address_dead_connect_again_then_the_round_goes_on(qtbot):
     cli = FakeCommonCli(status="wifi_dropped")
+    cli.later_statuses = ["ok"]
     window = common_window(
         qtbot, cli, count=7, transport=Transport.WIFI, serial=OLD_WIFI
     )
@@ -556,20 +681,23 @@ def test_wifi_drop_old_address_dead_connect_again_then_undo(qtbot):
     assert window.current_page_name == "connect"
     assert window.connect_page.reattach_back_button.isHidden() is False
     window.connect_page._finish_connected(NEW_WIFI, Transport.WIFI)
-    assert window.current_page_name == "apply"
-    qtbot.waitUntil(lambda: page.undo_button.isHidden() is False, timeout=5000)
+    # The same phone: the test restart counts as done; the restart check opens.
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
 
     assert session.serial == NEW_WIFI
     assert cli.serial == NEW_WIFI
     assert session.state is SessionState.APPLYING
-    assert page.connect_again_button.isHidden() is True
+    assert page.restart_failed is False
     assert len(cli.disable_calls) == 1
+    assert window.context.write_lock.busy is False
 
-    # Undo goes to Done and starts with the dry-run preview.
-    page.undo_button.click()
+    # "Todo bien": the remaining batches run on the new address, then the
+    # final restart, then Done.
+    window.restart_check_page.all_good_button.click()
     qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
-    window.done_page.undo_button.click()
-    qtbot.waitUntil(lambda: cli.dry_run_calls == 1, timeout=5000)
+    assert cli.disable_calls[1] == ("com.common.p6", "com.common.p7")
+    assert cli.reboot_calls == 2
+    assert window.done_page.count_label.text() == "Apps desactivadas ahora: 7"
 
 
 def test_connect_again_finds_another_phone_keeps_the_old_address(qtbot):
@@ -590,6 +718,12 @@ def test_connect_again_finds_another_phone_keeps_the_old_address(qtbot):
     assert "sigue sin ser el móvil" in page.status_label.text()
     assert window.context.session.serial == OLD_WIFI
     assert cli.serial == OLD_WIFI
+    # Another phone never continues the round: still stopped, no restart check.
+    assert window.current_page_name == "apply"
+    assert page.restart_failed is True
+    assert window.restart_check_page.all_good_button.isEnabled() is False
+    assert len(cli.disable_calls) == 1
+    assert cli.reboot_calls == 1
 
 
 def test_connect_again_back_returns_to_the_round(qtbot):
@@ -627,3 +761,20 @@ def test_refused_answer_asks_again(qtbot, monkeypatch):
     page.search_button.click()
     assert page.search_button.isEnabled() is True
     assert len(cli.disable_calls) == 1
+
+
+def test_stop_is_not_offered_during_the_first_batch_and_test_restart(qtbot):
+    cli = FakeCommonCli()
+    window = common_window(qtbot, cli, count=7)
+    page = window.apply_page
+    page.apply_button.click()
+    # The first batch and the test restart always run to the end.
+    assert page.busy is True
+    assert page.stop_button.isHidden() is True
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+
+    window.restart_check_page.all_good_button.click()
+    # The remaining batches can still be stopped after the current one.
+    assert page.busy is True
+    assert page.stop_button.isHidden() is False
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)

@@ -22,8 +22,11 @@ once more. Any restart status other than ``ok``, including another phone
 (``different_phone``), stops the round here with the plain reason, says that
 the changes can still be undone, and offers "Reconnect" (the old address) and
 "Connect again" (the Connect page, for a new Wi-Fi address or the cable,
-:meth:`check_reattached`). Undo appears once the same phone answers again. No
-further batch ever runs after a stop.
+:meth:`check_reattached`). Undo appears once the same phone answers again.
+A restart that only lost the connection (``wifi_dropped`` or ``timeout``) is
+the exception: once the same phone answers again, the restart counts as done.
+After the test restart the restart check opens (as on ``ok``); after the final
+restart the round ends on Done. Any other stop is final: no further batch runs.
 """
 
 from __future__ import annotations
@@ -388,6 +391,8 @@ class ApplyPage(Page):
         if common_path:
             common_round = CommonRound(controller, self._selected)
             self._round = common_round
+            # The first batch and the test restart always run to the end.
+            self.stop_button.hide()
 
             def call() -> ApplyResult:
                 return common_round.first(on_progress=self.progress_ready.emit)
@@ -519,7 +524,8 @@ class ApplyPage(Page):
             self._restart_check_pending = True
             return
         if self._common_path and result.restart_status not in (None, "ok"):
-            self._round = None
+            if self._round is not None and not self._round.can_resume:
+                self._round = None
             self._show_restart_failure(result)
             return
         if result.completed:
@@ -595,8 +601,19 @@ class ApplyPage(Page):
             if self._restart_final
             else "apply.restart_stopped"
         )
-        self.error_label.setText(f"{self.tr(key)} {self.tr(stopped)}")
+        text = f"{self.tr(key)} {self.tr(stopped)}"
+        if self._can_resume:
+            if self._restart_final:
+                text = f"{text} {self.tr('apply.restart_final_resume')}"
+            else:
+                # The round goes on once this phone is back: not "no more".
+                text = f"{self.tr(key)} {self.tr('apply.restart_resume')}"
+        self.error_label.setText(text)
         self.error_label.setAccessibleName(self.error_label.text())
+
+    @property
+    def _can_resume(self) -> bool:
+        return self._round is not None and self._round.can_resume
 
     @property
     def restart_failed(self) -> bool:
@@ -668,7 +685,36 @@ class ApplyPage(Page):
                 self._set_status("apply.reconnect_failed")
                 return
         self._reconnected = True
+        if self._can_resume:
+            self._resume_round()
+            return
         self._set_status("apply.reconnect_ok")
+
+    def _resume_round(self) -> None:
+        """The same phone is back after a lost restart: the round goes on."""
+        common_round = self._round
+        if common_round is None or self._busy or self._call.active:
+            return
+        reason, final = self._restart_reason, self._restart_final
+        self._restart_reason = None
+        self._restart_final = False
+        self._reconnected = False
+        self.remaining_label.hide()
+        self.undo_later_label.hide()
+        self._set_status("apply.reconnect_resume")
+        self._set_busy(True)
+        # Reading the phone back cannot be stopped half way.
+        self.stop_button.hide()
+        if not self._call.start(common_round.resume):
+            self._set_busy(False)
+            # Could not start: keep the stop, with Undo for the same phone.
+            self._round = None
+            self._restart_reason, self._restart_final = reason, final
+            self._reconnected = True
+            self._render_restart_failure()
+            self.error_label.show()
+            self._set_status("apply.reconnect_ok")
+            self._update_actions()
 
     def _reconnect_failed(self, error: object) -> None:
         logging.getLogger(LOGGER_NAME).warning(

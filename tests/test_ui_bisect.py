@@ -563,3 +563,164 @@ def test_together_says_what_to_do(qtbot):
     )
     assert visible(page.restore_button) and visible(page.done_button)
     assert page.restore_button.property("primary") is not True
+
+
+# ---------------------------------------------------------------------------
+# Unsure: the search could not decide (wave B)
+# ---------------------------------------------------------------------------
+
+
+def unsure(package: str = "com.a", name: str = "Gallery app") -> BisectState:
+    return state("unsure", dropped={"kind": "disabled", "package": package, "name": name})
+
+
+ENGLISH_CLI = (
+    "the search on this phone is unsure. See it with `cleanyourphone bisect status`; "
+    "search again without the app that can no longer be changed with `bisect restart`, "
+    "or stop it with `bisect abort`."
+)
+
+
+def test_status_unsure_shows_its_own_screen_and_names_the_app(qtbot):
+    cli = NamedBisectCli({"status": [unsure("com.a", "Gallery app")]})
+    page = open_page(qtbot, cli)
+
+    assert page.screen == "unsure"
+    assert page.title_label.text() == "La búsqueda no pudo decidir"
+    # The name in the UI language (learnt this session), not the CLI's.
+    assert page.body_label.text().startswith("Galería (com.a) ya no se puede cambiar")
+    assert "No vamos a culpar a ninguna app" in page.body_label.text()
+    assert "Puedes empezar de nuevo sin esa app" in page.count_label.text()
+    assert visible(page.restart_button)
+    assert page.restart_button.text() == "Empezar de nuevo"
+    assert page.restart_button.accessibleName() == "Empezar de nuevo"
+    assert visible(page.abort_button)
+    assert page.abort_button.isEnabled() is True
+    # Never the intro's Start, never an answer, never the CLI's words.
+    for widget in (page.start_button, page.still_broken_button, page.fixed_button,
+                   page.restore_button, page.detail_label):
+        assert not visible(widget)
+    assert page.search_known is True
+    assert cli.calls == ["status"]
+
+
+def test_unsure_uses_the_cli_name_when_the_app_knows_none(qtbot):
+    cli = FakeBisectCli({"status": [unsure("com.zzz", "Weather")]})
+    page = open_page(qtbot, cli)
+    assert page.body_label.text().startswith("Weather (com.zzz) ya no se puede cambiar")
+
+
+def test_unsure_without_a_dropped_app_still_explains(qtbot):
+    cli = FakeBisectCli({"status": [state("unsure")]})
+    page = open_page(qtbot, cli)
+    assert page.screen == "unsure"
+    assert page.body_label.text().startswith("Una de las apps ya no se puede cambiar")
+
+
+def test_answer_that_turns_unsure_shows_the_screen_then_restart_starts_over(qtbot):
+    cli = FakeBisectCli(
+        {
+            "status": [in_test("com.a", "com.b", steps_left=2)],
+            "still-broken": [unsure("com.b", "")],
+            "restart": [in_test("com.a", steps_left=1)],
+        }
+    )
+    page = open_page(qtbot, cli)
+    started: list[bool] = []
+    page.search_started.connect(lambda: started.append(True))
+    held: list[bool] = []
+    original = cli.bisect
+
+    def bisect(sub, last_session=False):
+        held.append(page.context.write_lock.held_by(page))
+        return original(sub, last_session)
+
+    cli.bisect = bisect
+    page.still_broken_button.click()
+    settle(qtbot, page)
+    assert page.screen == "unsure"
+    assert page.body_label.text().startswith("com.b ya no se puede cambiar")
+
+    page.restart_button.click()
+    settle(qtbot, page)
+    assert cli.calls == ["status", "still-broken", "restart"]
+    # Every step that changes the phone held the write lock.
+    assert held == [True, True]
+    assert page.context.write_lock.busy is False
+    assert page.screen == "step"
+    assert page.count_label.text() == "La búsqueda tomará hasta 1 prueba."
+    assert started == [True]
+
+
+def test_abort_from_unsure_puts_everything_back(qtbot):
+    cli = FakeBisectCli({"status": [unsure()], "abort": [state("aborted")]})
+    page = open_page(qtbot, cli)
+    page.abort_button.click()
+    settle(qtbot, page)
+    assert cli.calls == ["status", "abort"]
+    assert page.screen == "aborted"
+
+
+def test_unsure_waits_while_another_page_writes(qtbot):
+    cli = FakeBisectCli({"status": [unsure()]})
+    page = open_page(qtbot, cli)
+    page.context.write_lock.acquire(object())
+    assert page.restart_button.isEnabled() is False
+    assert page.abort_button.isEnabled() is False
+    page._send("restart")
+    assert cli.calls == ["status"]
+
+
+def test_refused_because_unsure_never_shows_the_cli_text(qtbot):
+    # The search turned unsure elsewhere; this window still shows a test.
+    cli = FakeBisectCli(
+        {
+            "status": [in_test("com.a", steps_left=2), unsure("com.a", "")],
+            "fixed": [CliRefused("exit 2", ENGLISH_CLI)],
+        }
+    )
+    page = open_page(qtbot, cli)
+    page.fixed_button.click()
+    settle(qtbot, page)
+
+    assert page.screen == "error"
+    assert page.body_label.text() == (
+        "La búsqueda no pudo decidir, así que no admite respuestas. "
+        "Vuelve a intentarlo para ver cómo quedó."
+    )
+    assert not visible(page.detail_label)
+    assert "bisect" not in page.detail_label.text()
+    assert visible(page.abort_button)
+
+    # Retry reads the status (it never re-sends the answer): the unsure screen.
+    page.retry_button.click()
+    settle(qtbot, page)
+    assert cli.calls == ["status", "fixed", "status"]
+    assert page.screen == "unsure"
+
+
+def test_refused_restart_reads_the_status_on_retry(qtbot):
+    cli = FakeBisectCli(
+        {
+            "status": [unsure(), unsure()],
+            "restart": [CliRefused("exit 2", "there is nothing to restart")],
+        }
+    )
+    page = open_page(qtbot, cli)
+    page.restart_button.click()
+    settle(qtbot, page)
+    assert page.screen == "error"
+    assert not visible(page.detail_label)
+    assert visible(page.abort_button)
+    page.retry_button.click()
+    settle(qtbot, page)
+    assert cli.calls == ["status", "restart", "status"]
+    assert page.screen == "unsure"
+
+
+def test_unsure_english_copy(qtbot):
+    cli = FakeBisectCli({"status": [unsure("com.a", "Gallery app")]})
+    page = open_page(qtbot, cli, "en")
+    assert page.title_label.text() == "The search could not decide"
+    assert page.body_label.text().startswith("Gallery app (com.a) can no longer be changed")
+    assert page.restart_button.text() == "Start again"

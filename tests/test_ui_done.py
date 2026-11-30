@@ -506,6 +506,33 @@ def test_banner_waits_while_apply_writes(qtbot):
     assert "Espera" not in window.recheck_label.text()
 
 
+def test_search_banner_opens_an_unsure_search_on_its_own_screen(qtbot):
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(bisect_in_progress=True)
+
+    def bisect(sub: str, last_session: bool = False) -> BisectState:
+        cli.calls.append(f"bisect {sub}")
+        return BisectState.from_dict(
+            {"state": "unsure", "testing": [], "remaining": 0, "steps_left": 0,
+             "culprit": None, "pending": None, "together": [],
+             "dropped": {"kind": "disabled", "package": "com.a", "name": ""}}
+        )
+
+    cli.bisect = bisect
+    window = banner_window(qtbot, cli)
+    window.show()
+    window.recheck_button.click()
+
+    page = window.bisect_page
+    assert window.current_page_name == "bisect"
+    qtbot.waitUntil(lambda: page.screen == "unsure", timeout=3000)
+    assert page.title_label.text() == "La búsqueda no pudo decidir"
+    assert page.restart_button.isVisibleTo(page)
+    assert page.abort_button.isVisibleTo(page)
+    assert not page.start_button.isVisibleTo(page)
+    assert "bisect start" not in cli.calls
+
+
 def test_bisect_banner_action_waits_while_another_write_runs(qtbot):
     cli = FakeDoneCli()
     cli.recheck_data = RecheckData(bisect_in_progress=True)

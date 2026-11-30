@@ -19,6 +19,10 @@ Rules this page keeps:
 - Any other failure (a timeout, a crash) may have reached the phone: "Retry"
   then reads ``bisect status`` again instead of re-sending the answer, so it
   never answers a question the person has not seen.
+- A search the CLI could not decide (``unsure``: an app it was testing can
+  no longer be changed) gets its own screen, from the status read or from an
+  answer. It names that app and offers "Empezar de nuevo" (``restart``) and
+  "Abandonar la búsqueda" (``abort``); no answer is ever sent to it.
 - A change kind this app does not know is listed as such and never acted on.
 - Every step that changes the phone holds the window's phone-write lock; while
   another page writes, the answers wait with a short note.
@@ -67,8 +71,11 @@ SCREENS = (
     "aborted",
     "error",
     "restored",
+    "unsure",
 )
-_IN_SEARCH = ("step", "resume", "error")
+_IN_SEARCH = ("step", "resume", "error", "unsure")
+# Searches that are not over: abort is always offered for them.
+_SEARCH_OPEN = ("testing", "unsure")
 
 
 class BisectPage(Page):
@@ -207,6 +214,9 @@ class BisectPage(Page):
         self.restore_button = button("bisect_restore_button")
         self.restore_button.clicked.connect(self._confirm_restore)
 
+        self.restart_button = button("bisect_restart_button", primary=True)
+        self.restart_button.clicked.connect(lambda checked=False: self._send("restart"))
+
         self.abort_button = button("bisect_abort_button")
         self.abort_button.clicked.connect(lambda checked=False: self._send("abort"))
 
@@ -238,6 +248,7 @@ class BisectPage(Page):
         actions.addWidget(self.back_button)
         actions.addStretch(1)
         actions.addWidget(self.start_button)
+        actions.addWidget(self.restart_button)
         actions.addWidget(self.resume_button)
         actions.addWidget(self.done_button)
 
@@ -291,7 +302,7 @@ class BisectPage(Page):
             self._render()
             return
         self._last_step = step
-        self._first_test = step == "start"
+        self._first_test = step in ("start", "restart")
         cli = self._cli
         self._start(step, lambda: cli.bisect(step))
 
@@ -369,7 +380,7 @@ class BisectPage(Page):
         self.state = result
         if result.culprit is not None:
             self.context.package_names.remember(result.culprit.package, result.culprit.name)
-        if mode == "start" and result.state == "testing":
+        if mode in ("start", "restart") and result.state == "testing":
             self.search_started.emit()
         if result.state == "found" and mode != "status":
             self.outcome = "found"
@@ -378,6 +389,10 @@ class BisectPage(Page):
             self.screen = "resume" if result.pending else "step"
             if mode == "status":
                 self._first_test = False
+            return
+        if result.state == "unsure":
+            # Not over and not answerable: restart or abort, never "start".
+            self.screen = "unsure"
             return
         if mode == "status":
             # A finished or never-started search: offer a new one.
@@ -395,11 +410,23 @@ class BisectPage(Page):
             self._restore_failed = True
             self._show_error("bisect.restore_failed", "")
             return
-        if isinstance(error, CliRefused):
+        if isinstance(error, CliRefused) and self._refused_as_unsure(error):
+            # The CLI's own words name its commands (and are English): say it
+            # plainly; "Retry" reads the status, which shows the unsure screen.
+            self._show_error("bisect.error_unsure", "")
+        elif isinstance(error, CliRefused):
             self._show_error("bisect.error_refused", error.detail)
             self._resend_on_retry = True
         else:
             self._show_error("bisect.error_generic", "")
+
+    def _refused_as_unsure(self, error: CliRefused) -> bool:
+        if self._mode == "restart":
+            return True
+        if self.state is not None and self.state.state == "unsure":
+            return True
+        # A search that became unsure elsewhere (another window, the skill).
+        return "is unsure" in str(error.detail or "")
 
     def _worker_finished(self) -> None:
         self._busy = False
@@ -428,9 +455,23 @@ class BisectPage(Page):
             return ""
         return self.context.package_names.label(culprit.package)
 
+    def _dropped_label(self) -> str:
+        """The apps the search can no longer change, named in the UI language."""
+        state = self.state
+        if state is None:
+            return ""
+        names = self.context.package_names
+        labels = []
+        for item in state.dropped:
+            name = names.name_for(item.package)
+            if not name and item.name.strip() and item.name.strip() != item.package:
+                name = item.name.strip()
+            labels.append(f"{name} ({item.package})" if name else item.package)
+        return ", ".join(labels)
+
     @property
     def search_known(self) -> bool:
-        return self.state is not None and self.state.state == "testing"
+        return self.state is not None and self.state.state in _SEARCH_OPEN
 
     def _tests_text(self, count: int) -> str:
         key = "bisect.tests_one" if count == 1 else "bisect.tests_n"
@@ -485,6 +526,15 @@ class BisectPage(Page):
             else:
                 title = self.tr("bisect.not_caused_title")
                 body = self.tr("bisect.not_caused_body")
+        elif screen == "unsure":
+            title = self.tr("bisect.unsure_title")
+            name = self._dropped_label()
+            body = (
+                self.tr("bisect.unsure_body", name=name)
+                if name
+                else self.tr("bisect.unsure_body_unnamed")
+            )
+            count = self.tr("bisect.unsure_next")
         elif screen == "aborted":
             title = self.tr("bisect.aborted_title")
             body = self.tr("bisect.aborted_body")
@@ -536,13 +586,14 @@ class BisectPage(Page):
 
         visible = {
             self.start_button: screen == "intro",
+            self.restart_button: screen == "unsure" and not self._restore_failed,
             self.still_broken_button: screen == "step",
             self.fixed_button: screen == "step",
             self.resume_button: screen == "resume",
             self.retry_button: screen == "error",
             # A search in progress: the way out is always on screen.
             self.abort_button: (
-                screen in ("step", "resume") or (screen == "error" and known)
+                screen in ("step", "resume", "unsure") or (screen == "error" and known)
             ) and not self._restore_failed,
             self.restore_button: (
                 screen == "error"
@@ -588,11 +639,13 @@ class BisectPage(Page):
         self.fixed_button.setText(self.tr("bisect.fixed"))
         self.resume_button.setText(self.tr("bisect.resume"))
         self.restore_button.setText(self.tr("bisect.restore"))
+        self.restart_button.setText(self.tr("bisect.restart"))
         self.abort_button.setText(self.tr("bisect.abort"))
         self.back_button.setText(self.tr("common.back"))
         self.done_button.setText(self.tr("bisect.done"))
         for widget in (
             self.start_button,
+            self.restart_button,
             self.still_broken_button,
             self.fixed_button,
             self.resume_button,

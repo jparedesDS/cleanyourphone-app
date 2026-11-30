@@ -1225,6 +1225,67 @@ def test_restart_failure_stops_the_round(status):
     assert round_.can_continue is False
 
 
+@pytest.mark.parametrize("status", ["wifi_dropped", "timeout"])
+def test_lost_test_restart_resumes_for_the_same_phone(status):
+    cli = FakeCommonCli(status=status)
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+    assert round_.can_resume is True
+    assert round_.can_continue is False
+
+    # The caller confirmed the same phone is attached again.
+    result = round_.resume()
+
+    assert result.awaiting_restart_check is True
+    assert result.restart_status == "ok"
+    assert result.disabled_unknown is False
+    assert result.disabled_now == common_selection(5)
+    assert round_.can_resume is False
+    assert round_.can_continue is True
+    assert cli.reboot_calls == 1
+
+    cli.status = "ok"
+    rest = round_.rest()
+    assert len(cli.disable_calls) == 3
+    assert rest.completed is True
+    assert rest.disabled_now == common_selection(12)
+
+
+@pytest.mark.parametrize("status", ["wifi_dropped", "timeout"])
+def test_lost_final_restart_resumes_as_complete(status):
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+    round_.first()
+    cli.status = status
+    stopped = round_.rest()
+    assert stopped.completed is False
+    assert round_.can_resume is True
+
+    result = round_.resume()
+
+    assert result.completed is True
+    assert result.final_restart is True
+    assert result.restart_status == "ok"
+    assert result.disabled_now == common_selection(8)
+    assert round_.can_continue is False
+    assert cli.reboot_calls == 2
+    with pytest.raises(RuntimeError):
+        round_.resume()
+
+
+@pytest.mark.parametrize(
+    "status", ["unauthorized", "offline", "different_phone", "verify_failed"]
+)
+def test_other_restart_stops_cannot_resume(status):
+    cli = FakeCommonCli(status=status)
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+    round_.first()
+    assert round_.can_resume is False
+    with pytest.raises(RuntimeError):
+        round_.resume()
+    assert len(cli.disable_calls) == 1
+
+
 def test_restart_that_raises_stops_the_round():
     cli = FakeCommonCli()
     cli.reboot_error = RuntimeError("sidecar died")
@@ -1234,6 +1295,7 @@ def test_restart_that_raises_stops_the_round():
 
     assert result.restart_status == "unknown"
     assert result.awaiting_restart_check is False
+    assert round_.can_resume is False
     assert len(cli.disable_calls) == 1
 
 

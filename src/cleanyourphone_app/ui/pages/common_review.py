@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from cleanyourphone_app.domain.models import CommonData, CommonRow
-from cleanyourphone_app.domain.session import SessionError
+from cleanyourphone_app.domain.session import SessionError, Transport
 from cleanyourphone_app.services.cli import CliRefused
 from cleanyourphone_app.services.logging import LOGGER_NAME
 from cleanyourphone_app.ui.pages.base import Page
@@ -322,6 +322,7 @@ class CommonReviewPage(Page):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._render_restart_note()
         if not self._has_run:
             self.run()
 
@@ -470,12 +471,20 @@ class CommonReviewPage(Page):
         self.error_label.hide()
         self.retry_button.hide()
 
+    def _render_restart_note(self) -> None:
+        """The restart note; on Wi-Fi, also that the app will ask to reconnect."""
+        text = self.tr("common_review.restart_note")
+        if self.context.session.transport is Transport.WIFI:
+            text = f"{text} {self.tr('common_review.wifi_note')}"
+        self.restart_note_label.setText(text)
+        self.restart_note_label.setAccessibleName(text)
+
     # ------------------------------------------------------------ translation
 
     def retranslate(self) -> None:
         self.title_label.setText(self.tr("common_review.title"))
         self.body_label.setText(self.tr("common_review.body"))
-        self.restart_note_label.setText(self.tr("common_review.restart_note"))
+        self._render_restart_note()
         self.untested_label.setText(self.tr("check.untested_android"))
         self.busy_label.setText(self.tr("common_review.loading"))
         self.empty_label.setText(self.tr("common_review.empty"))
