@@ -49,6 +49,8 @@ if TYPE_CHECKING:
 _CODE_PATTERN = re.compile(r"[0-9]{6}\Z")
 
 _TAB_QR, _TAB_CODE, _TAB_USB = 0, 1, 2
+# Wireless debugging (QR pairing) needs Android 11.
+WIRELESS_DEBUGGING_SDK = 30
 # USB diagnoses the CLI reports while it keeps polling. They are "do this on the
 # phone" prompts, not failures: the run only ends on connected / timeout / etc.
 _USB_DIAGNOSIS_EVENTS = frozenset(
@@ -207,6 +209,7 @@ class ConnectPage(Page):
         self.tabs.addTab(self._build_qr_tab(), "")
         self.tabs.addTab(self._build_wifi_tab(), "")
         self.tabs.addTab(self._build_usb_tab(), "")
+        self._apply_android_version()
 
         self.status_label = QLabel(self)
         self.status_label.setProperty("role", "body")
@@ -857,6 +860,28 @@ class ConnectPage(Page):
             if index > 0:
                 self.device_combo.setCurrentIndex(index)
         self.device_combo.blockSignals(False)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._apply_android_version()
+
+    def _apply_android_version(self) -> None:
+        """Hide the QR tab on a phone below Android 11; USB is the default.
+
+        Wireless debugging pairing needs Android 11 (SDK 30). Only a wave B
+        sidecar (Android 6-7 support) and a known probe change anything.
+        """
+        probe = self.context.last_probe
+        old = (
+            self.context.wave_b
+            and probe is not None
+            and 0 < probe.sdk < WIRELESS_DEBUGGING_SDK
+        )
+        was_visible = self.tabs.isTabVisible(_TAB_QR)
+        self.tabs.setTabVisible(_TAB_QR, not old)
+        if old and was_visible:
+            # Qt would move to the Wi-Fi code tab; USB is the default here.
+            self.tabs.setCurrentIndex(_TAB_USB)
 
     def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 - Qt API
         # Leaving the page (not minimising the window) stops pairing and drops the QR.

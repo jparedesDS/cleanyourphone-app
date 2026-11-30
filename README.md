@@ -82,6 +82,15 @@ can differ by region, carrier or update.
   ad and spam sources found on the phone, and for each brand it shows that brand's own ad-switch
   guide with an **Open on the phone** button that jumps to the right settings screen. The
   check page adds short brand hints (for example a second USB switch on some phones).
+- **Common apps, low risk (0.5.0).** On any supported phone a second choice, "Clean common apps
+  (low risk)", opens a checklist with each app's name, what it does and what stops working. Nothing
+  is pre-ticked, and the usual backup, test restart and Undo apply.
+- **Android 6 and 7 (0.5.0).** The app shows "Android 6–7: not yet tested on a real phone" and asks
+  you to tick one acknowledgement before it can change anything. Use a USB cable: the QR tab is
+  hidden below Android 11, because wireless debugging pairing needs Android 11.
+- **Android 5 (0.5.0).** Report only. The app says "Android 5: CleanYourPhone can only show a
+  report on this phone; it cannot turn apps off without root." and offers **View report**, which
+  reads the phone and changes nothing.
 - **Silence notifications.** On Android 13 and later the app turns off a chosen app's
   notifications and can turn them back on. On Android 8 to 12 it shows "You do it on the phone"
   steps instead.

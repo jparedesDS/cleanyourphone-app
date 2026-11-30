@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -116,6 +117,13 @@ class CheckPage(Page):
         self.untested_label.setProperty("role", "warning")
         self.untested_label.setWordWrap(True)
         self.untested_label.hide()
+
+        # Android 6-7 only: one explicit acknowledgement (per visit to this
+        # page, so per session) before any path that can change the phone.
+        self.ack_box = QCheckBox(self)
+        self.ack_box.setObjectName("check_untested_ack")
+        self.ack_box.hide()
+        self.ack_box.toggled.connect(self._ack_toggled)
 
         self.hints_card = QFrame(self)
         self.hints_card.setObjectName("check_hints_card")
@@ -276,6 +284,7 @@ class CheckPage(Page):
         layout.addWidget(self.body_label)
         layout.addWidget(self.documented_label)
         layout.addWidget(self.untested_label)
+        layout.addWidget(self.ack_box)
         layout.addWidget(self.hints_card)
         layout.addWidget(details)
         layout.addWidget(self.ads_card)
@@ -388,6 +397,7 @@ class CheckPage(Page):
         self.continue_button.setEnabled(False)
         self.documented_label.hide()
         self.untested_label.hide()
+        self._reset_ack()
         self.ads_card.hide()
         self.common_card.hide()
         self.or_profile_label.hide()
@@ -426,6 +436,8 @@ class CheckPage(Page):
 
         self.identified.emit(result)
         self.untested_label.setVisible(decision.untested_android)
+        self._reset_ack()
+        self.ack_box.setVisible(decision.untested_android)
         if wave_a:
             self._show_ads_choice()
         if wave_b:
@@ -517,21 +529,41 @@ class CheckPage(Page):
         self._clear_error()
         self._go("backup")
 
+    def _reset_ack(self) -> None:
+        self.ack_box.blockSignals(True)
+        self.ack_box.setChecked(False)
+        self.ack_box.blockSignals(False)
+        self.ack_box.hide()
+
+    @property
+    def _ack_missing(self) -> bool:
+        """True on Android 6-7 until the person ticks the acknowledgement."""
+        return not self.ack_box.isHidden() and not self.ack_box.isChecked()
+
+    def _ack_toggled(self, checked: bool) -> None:
+        self._update_choice_enabled()
+        self._update_continue_enabled()
+
+    def _update_choice_enabled(self) -> None:
+        allowed = not self._ack_missing
+        self.ads_button.setEnabled(allowed)
+        self.common_button.setEnabled(allowed)
+
     def _show_ads_choice(self) -> None:
         self.ads_card.show()
-        self.ads_button.setEnabled(True)
+        self._update_choice_enabled()
 
     def _show_common_choice(self) -> None:
         self.common_card.show()
-        self.common_button.setEnabled(True)
+        self._update_choice_enabled()
 
     def _continue_with_ads(self, checked: bool = False) -> None:
-        if self._busy or not isinstance(self._probe, ProbeData):
+        if self._busy or self._ack_missing or not isinstance(self._probe, ProbeData):
             return
         self._advance_ads(self._probe)
 
     def _continue_with_common(self, checked: bool = False) -> None:
-        if self._busy or not isinstance(self._probe, ProbeData):
+        if self._busy or self._ack_missing or not isinstance(self._probe, ProbeData):
             return
         self._advance_common(self._probe)
 
@@ -592,6 +624,7 @@ class CheckPage(Page):
         profile_id = self.profile_combo.currentData()
         self.continue_button.setEnabled(
             not self._busy
+            and not self._ack_missing
             and isinstance(profile_id, str)
             and bool(profile_id.strip())
             and self._probe is not None
@@ -600,6 +633,8 @@ class CheckPage(Page):
     def _continue_with_profile(self, checked: bool = False) -> None:
         profile_id = self.profile_combo.currentData()
         if not isinstance(profile_id, str) or not profile_id.strip():
+            return
+        if self._ack_missing:
             return
         if not isinstance(self._probe, ProbeData):
             self._show_error("check.failed")
@@ -618,6 +653,7 @@ class CheckPage(Page):
             self.continue_button.hide()
             self.documented_label.hide()
             self.untested_label.hide()
+            self._reset_ack()
             self.ads_card.hide()
             self.common_card.hide()
             self.or_profile_label.hide()
@@ -704,6 +740,8 @@ class CheckPage(Page):
         self.common_body_label.setText(self.tr("check.common_body"))
         self.common_button.setText(self.tr("check.common_button"))
         self.untested_label.setText(self.tr("check.untested_android"))
+        self.ack_box.setText(self.tr("check.untested_ack"))
+        self.ack_box.setAccessibleName(self.ack_box.text())
         self.or_profile_label.setText(self.tr("check.or_profile"))
         self.continue_button.setText(
             self.tr(

@@ -1121,3 +1121,32 @@ def test_a_failed_qr_run_offers_the_usb_fallback(qtbot, tmp_path):
     qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
     settle(qtbot, page)
     assert page.usb_fallback_button.isVisibleTo(page) is True
+
+
+def test_qr_tab_hidden_below_android_11_and_usb_is_default(qtbot):
+    from cleanyourphone_app.domain.models import ProbeData
+
+    def old_probe(sdk):
+        return ProbeData(
+            brand="Samsung", model="J5", device="j5", android="7.0", sdk=sdk,
+            build="B", fingerprint="f", managed=False, users=1, is_tv=False,
+            battery={"level": 50}, profiles=(), auto_apply_profiles=(),
+        )
+
+    context = AppContext.fake(
+        translator=Translator("en"), cli_version="CleanYourPhone 0.6.0"
+    )
+    context.last_probe = old_probe(24)
+    page = ConnectPage(context)
+    qtbot.addWidget(page)
+    page.show()
+    assert page.tabs.isTabVisible(0) is False
+    assert page.tabs.currentIndex() == 2
+
+    # Android 11 (SDK 30) keeps the QR tab; so does an unknown phone.
+    context.last_probe = old_probe(30)
+    page.hide()
+    page.show()
+    assert page.tabs.isTabVisible(0) is True
+    context.last_probe = None
+    assert ConnectPage(context).tabs.isTabVisible(0) is True

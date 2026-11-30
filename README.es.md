@@ -84,6 +84,16 @@ los paquetes pueden cambiar según región, operadora o actualización.
   enseña la guía propia de esa marca para desactivar los anuncios, con un botón **Abrir en el móvil**
   que lleva a la pantalla de ajustes correcta. La página de comprobación añade pistas breves por
   marca (por ejemplo, un segundo interruptor USB en algunos móviles).
+- **Apps comunes, riesgo bajo (0.5.0).** En cualquier móvil compatible hay una segunda opción,
+  «Limpiar apps comunes (riesgo bajo)», con una lista que indica el nombre de cada app, qué hace y
+  qué deja de funcionar. Nada viene marcado de antemano, y se aplican la copia de seguridad, el
+  reinicio de prueba y Deshacer de siempre.
+- **Android 6 y 7 (0.5.0).** La app muestra «Android 6–7: aún no probado en un móvil real» y te pide
+  marcar una confirmación antes de poder cambiar nada. Usa un cable USB: la pestaña QR se oculta por
+  debajo de Android 11, porque el emparejamiento por depuración inalámbrica necesita Android 11.
+- **Android 5 (0.5.0).** Solo informe. La app dice «Android 5: CleanYourPhone solo puede mostrar un
+  informe en este móvil; no puede desactivar apps sin root.» y ofrece **Ver informe**, que lee el
+  móvil y no cambia nada.
 - **Silenciar notificaciones.** En Android 13 o superior la app desactiva las notificaciones de la
   app que elijas y puede volver a activarlas. En Android 8 a 12 muestra los pasos «Lo haces tú en el
   móvil».

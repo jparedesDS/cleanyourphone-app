@@ -744,3 +744,118 @@ def test_blocked_phone_can_start_a_new_session_after_volver(qtbot):
     assert context.session.transport is Transport.USB
     assert context.session.profile_id == "pixel-8"
     assert fake_cli.probe_calls == 2
+
+
+# ---------------------------------------------------------------------------
+# Android 6-7 acknowledgement and Android 5 read-only report (wave B)
+# ---------------------------------------------------------------------------
+
+WAVE_B = "CleanYourPhone 0.6.0"
+
+
+def wave_b_context(cli, language: str = "en") -> AppContext:
+    context = AppContext.fake(
+        translator=Translator(language), cli=cli, cli_version=WAVE_B
+    )
+    context.session.attach(USB_DEVICE.serial, Transport.USB)
+    return context
+
+
+def test_android_6_7_needs_acknowledgement(qtbot, fake_cli):
+    fake_cli.probe_result = probe(sdk=24, android="7.0")
+    context = wave_b_context(fake_cli)
+    page = CheckPage(context, fake_cli)
+    qtbot.addWidget(page)
+
+    run_check(qtbot, page)
+
+    assert page.untested_label.text() == "Android 6–7: not yet tested on a real phone"
+    assert page.ack_box.isHidden() is False
+    assert page.ack_box.isChecked() is False
+    # No write path can start before the box is ticked.
+    assert page.ads_button.isEnabled() is False
+    assert page.common_button.isEnabled() is False
+    page.ads_button.click()
+    page.common_button.click()
+    assert page.next_page is None
+
+    page.ack_box.setChecked(True)
+    assert page.ads_button.isEnabled() is True
+    assert page.common_button.isEnabled() is True
+    page.common_button.click()
+    assert page.next_page == "backup"
+    assert context.session.path == "common"
+
+    # A phone from Android 8 up never asks.
+    fake_cli.probe_result = probe()
+    other = CheckPage(wave_b_context(fake_cli), fake_cli)
+    qtbot.addWidget(other)
+    run_check(qtbot, other)
+    assert other.ack_box.isHidden() is True
+    assert other.ads_button.isEnabled() is True
+
+
+def test_android_6_7_acknowledgement_is_in_spanish(qtbot, fake_cli):
+    fake_cli.probe_result = probe(sdk=23, android="6.0")
+    page = CheckPage(wave_b_context(fake_cli, "es"), fake_cli)
+    qtbot.addWidget(page)
+    run_check(qtbot, page)
+    assert page.untested_label.text() == "Android 6–7: aún no probado en un móvil real"
+    assert page.ack_box.text() == page.tr("check.untested_ack")
+    assert "Recomendado" not in page.ack_box.text()
+
+
+class ReportCli(FakeCli):
+    def __init__(self, sdk: int, stdout: str = "Report written to nowhere.md\n"):
+        super().__init__(probe(sdk=sdk, android="5.1"))
+        self.run_calls: list[tuple] = []
+        self.stdout = stdout
+
+    def run(self, args, timeout=120):
+        from cleanyourphone_app.services.cli import CliResult
+
+        self.run_calls.append(tuple(args))
+        return CliResult(args=tuple(args), returncode=0, stdout=self.stdout, stderr="")
+
+
+def test_android_5_shows_read_only_and_report(qtbot):
+    cli = ReportCli(sdk=22)
+    context = wave_b_context(cli)
+    page = CheckPage(context, cli)
+    qtbot.addWidget(page)
+    run_check(qtbot, page)
+    assert page.blocked_reason == "android_read_only"
+    assert page.ads_card.isHidden() is True
+
+    blocked = BlockedPage(context)
+    qtbot.addWidget(blocked)
+    blocked.show_blocked("android_read_only", page.blocked_link)
+
+    assert blocked.reason_label.text() == (
+        "Android 5: CleanYourPhone can only show a report on this phone; "
+        "it cannot turn apps off without root."
+    )
+    assert blocked.report_button.isVisibleTo(blocked) is True
+    assert blocked.report_button.text() == "View report"
+    assert cli.run_calls == []
+
+    blocked.report_button.click()
+    qtbot.waitUntil(lambda: blocked.report_output.toPlainText() != "", timeout=3000)
+    # Only the read-only report command runs; nothing writes to the phone.
+    assert cli.run_calls == [("report",)]
+    assert "Report written" in blocked.report_output.toPlainText()
+
+    other = BlockedPage(context)
+    qtbot.addWidget(other)
+    other.show_blocked("managed", SAFETY_DOCS_URL)
+    assert other.report_button.isVisibleTo(other) is False
+
+
+def test_android_5_text_in_spanish(qtbot):
+    context = AppContext.fake(translator=Translator("es"))
+    page = BlockedPage(context)
+    qtbot.addWidget(page)
+    page.show_blocked("android_read_only", SAFETY_DOCS_URL)
+    assert page.reason_label.text().startswith("Android 5: ")
+    assert "informe" in page.reason_label.text()
+    assert page.report_button.text() == "Ver informe"
