@@ -686,6 +686,9 @@ class ConnectPage(Page):
             last = self._last_progress_key or ""
             if last.removeprefix("connect.event.") in _USB_DIAGNOSIS_EVENTS:
                 key = last
+            elif self._method == "usb":
+                # The cable is already in: do not suggest one.
+                key = "connect.event.timeout_usb"
         if code not in _PROGRESS_EVENTS:
             self._terminal_seen = True
         if code == "qr":

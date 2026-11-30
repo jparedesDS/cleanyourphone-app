@@ -292,6 +292,7 @@
   "connect.event.code_waiting": "Esperando el código de vinculación de seis dígitos...",
   "connect.event.code_invalid": "No se aceptó ese código de vinculación o esa dirección. Revisa los números del cuadro de vinculación del móvil e inténtalo de nuevo.",
   "connect.event.timeout": "Se agotó el tiempo esperando al móvil. Inténtalo de nuevo y sigue los pasos en el móvil un poco más rápido, o prueba con un cable USB.",
+  "connect.event.timeout_usb": "Se agotó el tiempo esperando al móvil. Comprueba que el cable está conectado, el móvil desbloqueado y la depuración USB activada, y vuelve a intentarlo.",
   "connect.event.interrupted": "Detenido. No se cambió nada en el móvil.",
   "connect.stop": "Detener",
   "check.ads_title": "Recomendado: solo anuncios y spam",

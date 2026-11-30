@@ -754,6 +754,20 @@ def test_timeout_shows_retry_and_retry_restarts(qtbot, tmp_path):
     settle(qtbot, page)
 
 
+def test_usb_timeout_does_not_suggest_a_cable(qtbot, tmp_path):
+    cli = FakeCli([ConnectEvent("timeout", "m", "")], returncode=2)
+    page, context = qr_page(qtbot, tmp_path, cli, "es")
+    page.show()
+    page.select_tab("usb")
+    page.usb_connect_button.click()
+    qtbot.waitUntil(lambda: page.error_label.text() != "", timeout=3000)
+    settle(qtbot, page)
+    text = page.error_label.text()
+    assert text == context.translator.tr("connect.event.timeout_usb")
+    assert "cable USB" not in text
+    assert "depuración USB" in text
+
+
 def test_pair_failed_offers_usb(qtbot, tmp_path):
     cli = FakeCli([ConnectEvent("pair_failed", "m", "")], returncode=2)
     page, _ = qr_page(qtbot, tmp_path, cli)
@@ -1074,7 +1088,8 @@ def test_progress_codes_stay_a_status_until_the_run_ends(qtbot, tmp_path, code):
     assert page.retry_button.isVisibleTo(page) is False
     cli.gates[1].set()
     settle(qtbot, page)
-    final = code if code.startswith("usb_") else "timeout"
+    # A USB run that ends without a diagnosis gets the USB copy (no "try a cable").
+    final = code if code.startswith("usb_") else "timeout_usb"
     assert page.error_label.text() == context.translator.tr(f"connect.event.{final}")
     assert page.retry_button.isVisibleTo(page) is True
 

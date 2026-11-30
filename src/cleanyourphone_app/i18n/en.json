@@ -292,6 +292,7 @@
   "connect.event.code_waiting": "Waiting for the six-digit pairing code...",
   "connect.event.code_invalid": "That pairing code or address was not accepted. Check the numbers on the phone's pairing dialog and try again.",
   "connect.event.timeout": "Timed out waiting for the phone. Try again and follow the steps on the phone a little faster, or try a USB cable.",
+  "connect.event.timeout_usb": "Timed out waiting for the phone. Check that the cable is plugged in, the phone is unlocked and USB debugging is on, then try again.",
   "connect.event.interrupted": "Stopped. Nothing was changed on the phone.",
   "connect.stop": "Stop",
   "check.ads_title": "Recommended: only ads and spam",
