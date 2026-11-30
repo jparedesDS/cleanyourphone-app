@@ -17,7 +17,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, Literal, TypeVar
 
-from cleanyourphone_app.domain.models import ConnectEvent, PlanData, ProbeData
+from cleanyourphone_app.domain.models import (
+    AdsData,
+    BisectState,
+    ConnectEvent,
+    ImportPlan,
+    PlanData,
+    ProbeData,
+    RebootResult,
+    RecheckData,
+)
 
 _T = TypeVar("_T")
 _STDERR_TAIL = 500
@@ -171,6 +180,23 @@ def _path_argument(name: str, value: str | os.PathLike[str]) -> str:
     if not isinstance(path, str) or not path.strip():
         raise ValueError(f"{name} must be a non-empty path")
     return path
+
+
+def _package_id(package: Any) -> str:
+    if not isinstance(package, str) or not package.strip():
+        raise ValueError("package ids must be non-empty strings")
+    return package
+
+
+def _batch(name: str, packages: Sequence[str]) -> tuple[str, ...]:
+    batch = tuple(packages)
+    if not batch:
+        raise ValueError(f"{name} needs at least one package")
+    if len(batch) > 5:
+        raise ValueError(f"{name} accepts at most five packages per call")
+    for package in batch:
+        _package_id(package)
+    return batch
 
 
 def _dns_providers_payload(payload: Any) -> dict[str, dict[str, str]]:
@@ -741,6 +767,70 @@ class CliClient:
         return self._read_json(
             ("--json", "bench", "list"),
             _bench_list_payload,
+        )
+
+    def ads(self, lang: str = "en") -> AdsData:
+        """Ad and spam sources on this phone, texts in ``lang`` (en or es)."""
+        if lang not in ("en", "es"):
+            raise ValueError("lang must be 'en' or 'es'")
+        return self._read_json(("--json", "ads", "--lang", lang), AdsData.from_dict)
+
+    def ads_open(self, package: str, notifications: bool = False) -> CliResult:
+        """Open an app's info (or notification) screen on the phone."""
+        _package_id(package)
+        args = ["ads", "open", package]
+        if notifications:
+            args.append("--notifications")
+        return self.run(tuple(args))
+
+    def silence(self, packages: Sequence[str]) -> CliResult:
+        return self.run(("silence", *_batch("silence", packages)))
+
+    def unsilence(self, packages: Sequence[str]) -> CliResult:
+        return self.run(("unsilence", *_batch("unsilence", packages)))
+
+    def bisect(
+        self,
+        sub: Literal["start", "fixed", "still-broken", "status", "abort"],
+        last_session: bool = False,
+    ) -> BisectState:
+        if sub not in ("start", "fixed", "still-broken", "status", "abort"):
+            raise ValueError("unknown bisect step")
+        args = ["--json", "bisect", sub]
+        if last_session:
+            if sub != "start":
+                raise ValueError("last_session only applies to 'start'")
+            args.append("--last-session")
+        return self._read_json(tuple(args), BisectState.from_dict)
+
+    def recheck(self) -> RecheckData:
+        return self._read_json(("--json", "recheck"), RecheckData.from_dict)
+
+    def reapply(self) -> CliResult:
+        return self.run(("reapply", "--yes"), timeout=600)
+
+    def export(self, path: str | os.PathLike[str]) -> CliResult:
+        return self.run(("export", "--out", _path_argument("path", path)))
+
+    def import_plan(self, path: str | os.PathLike[str]) -> ImportPlan:
+        return self._read_json(
+            ("--json", "import", _path_argument("path", path)), ImportPlan.from_dict
+        )
+
+    def reboot_wait(self, timeout: int = 180) -> RebootResult:
+        """Restart the phone once, wait for it, then verify.
+
+        Exit 0 (ok), 1 (verify_failed) and 2 (the other outcomes) all carry the
+        same JSON; its ``status`` decides what the UI says.
+        """
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+            raise ValueError("timeout must be a positive integer")
+        # +15 s: the CLI lets the phone settle before it restarts; +60 s margin.
+        return self._read_json(
+            ("--json", "reboot", "--wait", "--timeout", str(timeout)),
+            RebootResult.from_dict,
+            timeout=timeout + 15 + 60,
+            accepted_returncodes=(0, 1, 2),
         )
 
     def backup(self) -> CliResult:

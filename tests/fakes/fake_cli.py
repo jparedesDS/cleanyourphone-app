@@ -136,6 +136,84 @@ BENCH_PATHS = [
     "C:/fake/bench/20260101_000000_before.json",
 ]
 
+ADS = {
+    "brand": "xiaomi",
+    "sdk": 34,
+    "silence_supported": True,
+    "rows": [
+        {
+            "package": "com.miui.msa.global",
+            "kind": "ads",
+            "action": "disable",
+            "name": "MSA",
+            "what": "Shows ads inside system apps.",
+            "breaks": "Nothing you will notice.",
+        },
+        {
+            "package": "com.facebook.system",
+            "kind": "preload",
+            "action": "silence",
+            "name": "Facebook App Installer",
+            "what": "Preinstalled helper that sends promotions.",
+            "breaks": "Nothing.",
+        },
+    ],
+    "guides": [
+        {
+            "brand": "xiaomi",
+            "title": "Turn off personalised ads on Xiaomi",
+            "steps": ["Open Settings.", "Open Passwords and security."],
+            "open": [{"package": "com.miui.msa.global", "screen": "app"}],
+        }
+    ],
+}
+
+BISECT = {
+    "state": "testing",
+    "testing": [{"kind": "disabled", "package": "com.miui.msa.global"}],
+    "remaining": 4,
+    "steps_left": 3,
+    "culprit": None,
+    "pending": None,
+    "together": [],
+}
+
+RECHECK = {
+    "reenabled": ["com.miui.msa.global"],
+    "unsilenced": [],
+    "protected_now": [
+        {"package": "com.android.updater", "reason": "system updates"}
+    ],
+    "fingerprint_changed": True,
+    "bisect_in_progress": False,
+}
+
+IMPORT_PLAN = {
+    "rows": [
+        {
+            "package": "com.miui.msa.global",
+            "kind": "disabled",
+            "why": "manual",
+            "installed": True,
+            "blocked": None,
+        },
+        {
+            "package": "com.android.updater",
+            "kind": "disabled",
+            "why": "manual",
+            "installed": True,
+            "blocked": "system updates",
+        },
+    ]
+}
+
+REBOOT = {
+    "status": "ok",
+    "message": "The phone restarted and every check passed.",
+    "next": None,
+    "checks": VERIFY_CHECKS,
+}
+
 ENV_KEYS = (
     "ADB",
     "CLEANYOURPHONE_PROFILES",
@@ -347,6 +425,41 @@ def main(argv: list[str]) -> int:
 
     if command == "dns":
         return _dns(rest)
+
+    if command == "ads":
+        if rest[:1] == ["open"]:
+            print("Opened on the phone. Look at the screen and flip the switch yourself.")
+            return _exit_code("ADS_OPEN")
+        print(_json_text("ads", ADS))
+        return _exit_code("ADS")
+
+    if command in ("silence", "unsilence"):
+        print(f"{command}d " + ", ".join(rest))
+        return _exit_code(command.upper())
+
+    if command == "bisect":
+        print(_json_text("bisect", BISECT))
+        return _exit_code("BISECT")
+
+    if command == "recheck":
+        print(_json_text("recheck", RECHECK))
+        return _exit_code("RECHECK")
+
+    if command == "reapply":
+        print("Reapplied." if "--yes" in rest else "Dry run. Re-run with --yes.")
+        return _exit_code("REAPPLY")
+
+    if command == "export":
+        print(f"Selection written to {_option(rest, '--out', '(stdout)')}")
+        return _exit_code("EXPORT")
+
+    if command == "import":
+        print(_json_text("import", IMPORT_PLAN))
+        return _exit_code("IMPORT")
+
+    if command == "reboot":
+        print(_json_text("reboot", REBOOT))
+        return _exit_code("REBOOT")
 
     if command == "bench":
         return _bench(rest)

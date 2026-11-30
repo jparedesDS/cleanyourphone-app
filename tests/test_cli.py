@@ -1079,3 +1079,165 @@ def test_connect_timeout_error_does_not_name_the_serial(base_env, spawned):
     assert "SERIAL123" not in str(error.value)
     assert "--serial" not in str(error.value)
     assert "timed out" in str(error.value)
+
+
+# --- wave A commands ---------------------------------------------------------
+
+
+def test_ads_reads_rows_and_guides(client, fake_log):
+    data = client.ads("es")
+    assert fake_log.last_args() == ["--json", "ads", "--lang", "es"]
+    assert data.silence_supported is True
+    assert [row.action for row in data.rows] == ["disable", "silence"]
+    assert data.guides[0].open[0].screen == "app"
+
+
+def test_ads_rejects_an_unknown_language(client, fake_log):
+    with pytest.raises(ValueError):
+        client.ads("fr")
+    assert fake_log.entries() == []
+
+
+def test_ads_rejects_bad_json(base_env):
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_INVALID_JSON="1").ads()
+
+
+def test_ads_rejects_a_malformed_row(base_env):
+    bad = json.dumps({"brand": "x", "sdk": 34, "silence_supported": True, "rows": [{"package": "a", "action": "nuke", "name": "n"}]})
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_ADS_JSON=bad).ads()
+
+
+def test_ads_open_argv(client, fake_log):
+    assert client.ads_open("com.miui.msa.global", notifications=True).ok
+    assert fake_log.last_args() == [
+        "ads", "open", "com.miui.msa.global", "--notifications"
+    ]
+    client.ads_open("com.miui.msa.global", notifications=False)
+    assert fake_log.last_args() == ["ads", "open", "com.miui.msa.global"]
+
+
+def test_ads_open_returns_exit_two_without_raising(base_env):
+    result = make_client(base_env, FAKE_CLI_ADS_OPEN_EXIT="2").ads_open("a.b")
+    assert result.returncode == 2
+
+
+def test_ads_open_rejects_an_empty_package(client, fake_log):
+    with pytest.raises(ValueError):
+        client.ads_open(" ")
+    assert fake_log.entries() == []
+
+
+@pytest.mark.parametrize("method", ["silence", "unsilence"])
+def test_silence_and_unsilence_pass_packages(client, fake_log, method):
+    assert getattr(client, method)(["a.b", "c.d"]).ok
+    assert fake_log.last_args() == [method, "a.b", "c.d"]
+
+
+@pytest.mark.parametrize("method", ["silence", "unsilence"])
+def test_silence_guards_the_batch(client, fake_log, method):
+    with pytest.raises(ValueError):
+        getattr(client, method)([f"a.p{i}" for i in range(6)])
+    with pytest.raises(ValueError):
+        getattr(client, method)([])
+    with pytest.raises(ValueError):
+        getattr(client, method)(["a.b", 3])
+    assert fake_log.entries() == []
+
+
+def test_silence_exit_two_is_a_result_not_an_error(base_env):
+    result = make_client(base_env, FAKE_CLI_SILENCE_EXIT="2").silence(["a.b"])
+    assert result.returncode == 2 and not result.ok
+
+
+def test_bisect_argv_and_parsing(client, fake_log):
+    state = client.bisect("start", last_session=True)
+    assert fake_log.last_args() == ["--json", "bisect", "start", "--last-session"]
+    assert state.state == "testing" and state.steps_left == 3
+    assert state.testing[0].package == "com.miui.msa.global"
+    client.bisect("still-broken")
+    assert fake_log.last_args() == ["--json", "bisect", "still-broken"]
+
+
+def test_bisect_rejects_unknown_step_and_misplaced_flag(client, fake_log):
+    with pytest.raises(ValueError):
+        client.bisect("nuke")
+    with pytest.raises(ValueError):
+        client.bisect("status", last_session=True)
+    assert fake_log.entries() == []
+
+
+def test_bisect_rejects_bad_json_and_exit_code(base_env):
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_INVALID_JSON="1").bisect("status")
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_BISECT_EXIT="2").bisect("status")
+
+
+def test_recheck_parses(client, fake_log):
+    data = client.recheck()
+    assert fake_log.last_args() == ["--json", "recheck"]
+    assert data.reenabled == ("com.miui.msa.global",)
+    assert data.protected_now[0].package == "com.android.updater"
+    assert data.fingerprint_changed and not data.bisect_in_progress
+
+
+def test_reapply_always_confirms(client, fake_log):
+    assert client.reapply().ok
+    assert fake_log.last_args() == ["reapply", "--yes"]
+
+
+def test_export_and_import_plan(client, fake_log, tmp_path):
+    target = tmp_path / "sel.json"
+    assert client.export(target).ok
+    assert fake_log.last_args() == ["export", "--out", str(target)]
+    plan = client.import_plan(target)
+    assert fake_log.last_args() == ["--json", "import", str(target)]
+    assert plan.rows[1].blocked == "system updates"
+    with pytest.raises(ValueError):
+        client.export("")
+
+
+def test_import_plan_exit_two_raises(base_env):
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_IMPORT_EXIT="2").import_plan("x.json")
+
+
+def test_reboot_wait_argv_timeout_and_result(client, fake_log, monkeypatch):
+    seen = {}
+    real = CliClient.run
+
+    def spy(self, args, timeout=120):
+        seen["timeout"] = timeout
+        return real(self, args, timeout=timeout)
+
+    monkeypatch.setattr(CliClient, "run", spy)
+    result = client.reboot_wait(timeout=100)
+    assert fake_log.last_args() == ["--json", "reboot", "--wait", "--timeout", "100"]
+    assert seen["timeout"] == 175
+    assert result.status == "ok" and result.next is None and result.checks
+
+
+@pytest.mark.parametrize("code", ["1", "2"])
+def test_reboot_wait_accepts_exit_one_and_two(base_env, code):
+    payload = json.dumps(
+        {"status": "offline", "message": "m", "next": "n", "checks": []}
+    )
+    result = make_client(
+        base_env, FAKE_CLI_REBOOT_JSON=payload, FAKE_CLI_REBOOT_EXIT=code
+    ).reboot_wait()
+    assert result.status == "offline"
+
+
+def test_reboot_wait_rejects_other_exit_and_bad_timeout(base_env):
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_REBOOT_EXIT="3").reboot_wait()
+    with pytest.raises(ValueError):
+        make_client(base_env).reboot_wait(timeout=0)
+
+
+def test_serial_prefix_applies_to_wave_a_commands(client, fake_log):
+    client.set_serial("abc123")
+    client.recheck()
+    assert fake_log.last_args()[:3] == ["--serial", "abc123", "--json"]

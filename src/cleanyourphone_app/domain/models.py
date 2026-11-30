@@ -198,6 +198,32 @@ class PlanData:
         )
 
 
+@dataclass(frozen=True)
+class Hint:
+    """A brand-specific tip from `doctor` or `connect`."""
+
+    code: str
+    message: str
+    next: str
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any], label: str = "hint") -> Hint:
+        payload = _mapping(payload, label)
+        return cls(
+            code=_text(payload, "code", f"{label} code", required=True),
+            message=_text(payload, "message", f"{label} message", required=True),
+            next=_text(payload, "next", f"{label} next"),
+        )
+
+
+def _hint_items(value: Any) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("connect event hints must be a list")
+    return list(value)
+
+
 # The event codes `cleanyourphone --json connect` can emit. This list is the
 # contract shared by the CLI, the skill and the app: an unknown code means the
 # sidecar and the app disagree, so it is rejected instead of guessed at.
@@ -289,6 +315,7 @@ class ConnectEvent:
     model: str | None = None
     modules: tuple[tuple[int, ...], ...] | None = field(default=None, repr=False)
     devices: tuple[dict, ...] = field(default=(), repr=False)
+    hints: tuple[Hint, ...] = ()
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> ConnectEvent:
@@ -310,4 +337,318 @@ class ConnectEvent:
             model=_optional_text(payload, "model", "connect event 'model'"),
             modules=_qr_modules(payload.get("modules")),
             devices=_connect_devices(payload.get("devices")),
+            hints=tuple(
+                Hint.from_dict(item, f"connect event hints[{index}]")
+                for index, item in enumerate(_hint_items(payload.get("hints")))
+            ),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Wave A: ads, silence, bisect, recheck, import, reboot
+# ---------------------------------------------------------------------------
+
+
+def _list(value: Any, label: str) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{label} must be a list")
+    return list(value)
+
+
+def _int(payload: Mapping[str, Any], key: str, label: str) -> int:
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{label} must be an integer")
+    if value < 0:
+        raise ValueError(f"{label} must not be negative")
+    return value
+
+
+def _choice(
+    payload: Mapping[str, Any], key: str, label: str, allowed: tuple[str, ...]
+) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(f"{label} is not a known value")
+    return value
+
+
+def _texts(value: Any, label: str) -> tuple[str, ...]:
+    items = _list(value, label)
+    for index, item in enumerate(items):
+        if not isinstance(item, str):
+            raise ValueError(f"{label}[{index}] must be a string")
+    return tuple(items)
+
+
+def _package_list(value: Any, label: str) -> tuple[str, ...]:
+    items = _texts(value, label)
+    for index, item in enumerate(items):
+        if not item.strip():
+            raise ValueError(f"{label}[{index}] must be a non-empty string")
+    return items
+
+
+@dataclass(frozen=True)
+class AdsRow:
+    package: str
+    kind: str
+    action: str
+    name: str
+    what: str = ""
+    breaks: str = ""
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> AdsRow:
+        payload = _mapping(payload, "ads row")
+        return cls(
+            package=_text(payload, "package", "ads row package", required=True),
+            kind=_text(payload, "kind", "ads row kind"),
+            action=_choice(payload, "action", "ads row action", ("disable", "silence")),
+            name=_text(payload, "name", "ads row name", required=True),
+            what=_text(payload, "what", "ads row what"),
+            breaks=_text(payload, "breaks", "ads row breaks"),
+        )
+
+
+@dataclass(frozen=True)
+class AdsOpen:
+    package: str
+    screen: str
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any], label: str) -> AdsOpen:
+        payload = _mapping(payload, label)
+        return cls(
+            package=_text(payload, "package", f"{label} package", required=True),
+            screen=_choice(payload, "screen", f"{label} screen", ("app", "notifications")),
+        )
+
+
+@dataclass(frozen=True)
+class AdsGuide:
+    brand: str
+    title: str
+    steps: tuple[str, ...] = ()
+    open: tuple[AdsOpen, ...] = ()
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> AdsGuide:
+        payload = _mapping(payload, "ads guide")
+        return cls(
+            brand=_text(payload, "brand", "ads guide brand"),
+            title=_text(payload, "title", "ads guide title", required=True),
+            steps=_texts(payload.get("steps"), "ads guide steps"),
+            open=tuple(
+                AdsOpen.from_dict(item, f"ads guide open[{index}]")
+                for index, item in enumerate(_list(payload.get("open"), "ads guide open"))
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class AdsData:
+    brand: str
+    sdk: int
+    silence_supported: bool
+    rows: tuple[AdsRow, ...] = ()
+    guides: tuple[AdsGuide, ...] = ()
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> AdsData:
+        payload = _mapping(payload, "ads")
+        return cls(
+            brand=_text(payload, "brand", "ads brand"),
+            sdk=_int(payload, "sdk", "ads sdk"),
+            silence_supported=_required_bool(
+                payload, "silence_supported", "ads silence_supported"
+            ),
+            rows=tuple(AdsRow.from_dict(r) for r in _list(payload.get("rows"), "ads rows")),
+            guides=tuple(
+                AdsGuide.from_dict(g) for g in _list(payload.get("guides"), "ads guides")
+            ),
+        )
+
+
+_CHANGE_KINDS = ("disabled", "silenced")
+
+
+@dataclass(frozen=True)
+class BisectItem:
+    kind: str
+    package: str
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any], label: str) -> BisectItem:
+        payload = _mapping(payload, label)
+        return cls(
+            kind=_choice(payload, "kind", f"{label} kind", _CHANGE_KINDS),
+            package=_text(payload, "package", f"{label} package", required=True),
+        )
+
+
+@dataclass(frozen=True)
+class BisectCulprit:
+    kind: str
+    package: str
+    name: str
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> BisectCulprit:
+        payload = _mapping(payload, "bisect culprit")
+        return cls(
+            kind=_choice(payload, "kind", "bisect culprit kind", _CHANGE_KINDS),
+            package=_text(payload, "package", "bisect culprit package", required=True),
+            name=_text(payload, "name", "bisect culprit name"),
+        )
+
+
+BISECT_STATES = ("idle", "testing", "found", "not_caused", "aborted")
+
+
+@dataclass(frozen=True)
+class BisectState:
+    state: str
+    testing: tuple[BisectItem, ...] = ()
+    remaining: int = 0
+    steps_left: int = 0
+    culprit: BisectCulprit | None = None
+    pending: str | None = None
+    together: tuple[BisectItem, ...] = ()
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> BisectState:
+        payload = _mapping(payload, "bisect")
+        culprit = payload.get("culprit")
+        return cls(
+            state=_choice(payload, "state", "bisect state", BISECT_STATES),
+            testing=tuple(
+                BisectItem.from_dict(item, f"bisect testing[{index}]")
+                for index, item in enumerate(_list(payload.get("testing"), "bisect testing"))
+            ),
+            remaining=_int(payload, "remaining", "bisect remaining"),
+            steps_left=_int(payload, "steps_left", "bisect steps_left"),
+            culprit=None if culprit is None else BisectCulprit.from_dict(culprit),
+            pending=_optional_text(payload, "pending", "bisect pending"),
+            together=tuple(
+                BisectItem.from_dict(item, f"bisect together[{index}]")
+                for index, item in enumerate(_list(payload.get("together"), "bisect together"))
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class ProtectedNow:
+    package: str
+    reason: str
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any], label: str) -> ProtectedNow:
+        payload = _mapping(payload, label)
+        return cls(
+            package=_text(payload, "package", f"{label} package", required=True),
+            reason=_text(payload, "reason", f"{label} reason"),
+        )
+
+
+@dataclass(frozen=True)
+class RecheckData:
+    reenabled: tuple[str, ...] = ()
+    unsilenced: tuple[str, ...] = ()
+    protected_now: tuple[ProtectedNow, ...] = ()
+    fingerprint_changed: bool = False
+    bisect_in_progress: bool = False
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> RecheckData:
+        payload = _mapping(payload, "recheck")
+        return cls(
+            reenabled=_package_list(payload.get("reenabled"), "recheck reenabled"),
+            unsilenced=_package_list(payload.get("unsilenced"), "recheck unsilenced"),
+            protected_now=tuple(
+                ProtectedNow.from_dict(item, f"recheck protected_now[{index}]")
+                for index, item in enumerate(
+                    _list(payload.get("protected_now"), "recheck protected_now")
+                )
+            ),
+            fingerprint_changed=_required_bool(
+                payload, "fingerprint_changed", "recheck fingerprint_changed"
+            ),
+            bisect_in_progress=_required_bool(
+                payload, "bisect_in_progress", "recheck bisect_in_progress"
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class ImportRow:
+    package: str
+    kind: str
+    why: str
+    installed: bool
+    blocked: str | None = None
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> ImportRow:
+        payload = _mapping(payload, "import row")
+        return cls(
+            package=_text(payload, "package", "import row package", required=True),
+            kind=_choice(payload, "kind", "import row kind", _CHANGE_KINDS),
+            why=_text(payload, "why", "import row why"),
+            installed=_required_bool(payload, "installed", "import row installed"),
+            blocked=_optional_text(payload, "blocked", "import row blocked"),
+        )
+
+
+@dataclass(frozen=True)
+class ImportPlan:
+    rows: tuple[ImportRow, ...] = ()
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> ImportPlan:
+        payload = _mapping(payload, "import plan")
+        return cls(
+            rows=tuple(ImportRow.from_dict(r) for r in _list(payload.get("rows"), "import rows"))
+        )
+
+
+REBOOT_STATUSES = ("ok", "verify_failed", "offline", "unauthorized", "wifi_dropped", "timeout")
+
+
+@dataclass(frozen=True)
+class RebootCheck:
+    check: str
+    status: str
+    detail: str
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any], label: str) -> RebootCheck:
+        payload = _mapping(payload, label)
+        return cls(
+            check=_text(payload, "check", f"{label} check", required=True),
+            status=_text(payload, "status", f"{label} status", required=True),
+            detail=_text(payload, "detail", f"{label} detail"),
+        )
+
+
+@dataclass(frozen=True)
+class RebootResult:
+    status: str
+    message: str
+    next: str | None = None
+    checks: tuple[RebootCheck, ...] = ()
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> RebootResult:
+        payload = _mapping(payload, "reboot")
+        return cls(
+            status=_choice(payload, "status", "reboot status", REBOOT_STATUSES),
+            message=_text(payload, "message", "reboot message"),
+            next=_optional_text(payload, "next", "reboot next"),
+            checks=tuple(
+                RebootCheck.from_dict(item, f"reboot checks[{index}]")
+                for index, item in enumerate(_list(payload.get("checks"), "reboot checks"))
+            ),
         )

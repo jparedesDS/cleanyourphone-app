@@ -3,6 +3,12 @@ import dataclasses
 import pytest
 
 from cleanyourphone_app.domain.models import (
+    AdsData,
+    BisectState,
+    Hint,
+    ImportPlan,
+    RebootResult,
+    RecheckData,
     CONNECT_EVENTS,
     ConnectEvent,
     PlanData,
@@ -460,3 +466,148 @@ def test_connect_event_repr_hides_serial_modules_and_devices():
     text = repr(event)
     assert "SERIALX" not in text and "SERIALY" not in text
     assert "modules" not in text
+
+
+# --- wave A models -----------------------------------------------------------
+
+ADS = {
+    "brand": "xiaomi",
+    "sdk": 34,
+    "silence_supported": False,
+    "future_key": 1,
+    "rows": [{"package": "a.b", "kind": "ads", "action": "silence", "name": "N", "what": "w", "breaks": "b", "extra": 1}],
+    "guides": [{"brand": "xiaomi", "title": "T", "steps": ["s1"], "open": [{"package": "a.b", "screen": "notifications"}]}],
+}
+
+
+def test_ads_from_dict_and_unknown_keys_ignored():
+    data = AdsData.from_dict(ADS)
+    assert data.rows[0].action == "silence"
+    assert data.guides[0].open[0].screen == "notifications"
+    assert data.silence_supported is False
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d.update(sdk="34"),
+        lambda d: d.update(silence_supported="yes"),
+        lambda d: d.update(rows="x"),
+        lambda d: d["rows"][0].update(action="uninstall"),
+        lambda d: d["guides"][0]["open"][0].update(screen="web"),
+        lambda d: d["guides"][0].update(steps=[1]),
+    ],
+)
+def test_ads_rejects_bad_types(mutate):
+    import copy
+
+    payload = copy.deepcopy(ADS)
+    mutate(payload)
+    with pytest.raises(ValueError):
+        AdsData.from_dict(payload)
+
+
+def test_ads_errors_never_echo_values():
+    payload = {**ADS, "sdk": "SECRET-VALUE"}
+    with pytest.raises(ValueError) as info:
+        AdsData.from_dict(payload)
+    assert "SECRET-VALUE" not in str(info.value)
+
+
+def test_bisect_state_parses_found_and_idle():
+    found = BisectState.from_dict(
+        {
+            "state": "found",
+            "testing": [],
+            "remaining": 1,
+            "steps_left": 1,
+            "culprit": {"kind": "silenced", "package": "a.b", "name": "N"},
+            "pending": None,
+            "together": [{"kind": "disabled", "package": "c.d"}],
+        }
+    )
+    assert found.culprit.kind == "silenced"
+    assert found.together[0].package == "c.d"
+    idle = BisectState.from_dict(
+        {"state": "idle", "testing": [], "remaining": 0, "steps_left": 0, "culprit": None, "pending": None, "together": []}
+    )
+    assert idle.culprit is None and idle.pending is None
+
+
+def test_bisect_state_keeps_pending_answer():
+    state = BisectState.from_dict(
+        {"state": "testing", "testing": [], "remaining": 2, "steps_left": 2, "culprit": None, "pending": "fixed", "together": []}
+    )
+    assert state.pending == "fixed"
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"state": "weird"},
+        {"remaining": -1},
+        {"steps_left": "3"},
+        {"culprit": {"kind": "disabled"}},
+        {"testing": [{"kind": "hidden", "package": "a.b"}]},
+        {"pending": 3},
+    ],
+)
+def test_bisect_state_rejects_bad_values(patch):
+    base = {"state": "testing", "testing": [], "remaining": 1, "steps_left": 1, "culprit": None, "pending": None, "together": []}
+    with pytest.raises(ValueError):
+        BisectState.from_dict({**base, **patch})
+
+
+def test_recheck_from_dict():
+    data = RecheckData.from_dict(
+        {
+            "reenabled": ["a.b"],
+            "unsilenced": ["c.d"],
+            "protected_now": [{"package": "e.f", "reason": "r"}],
+            "fingerprint_changed": True,
+            "bisect_in_progress": True,
+            "more": 1,
+        }
+    )
+    assert data.unsilenced == ("c.d",) and data.bisect_in_progress
+    with pytest.raises(ValueError):
+        RecheckData.from_dict({"reenabled": [], "unsilenced": [], "protected_now": [], "fingerprint_changed": True})
+    with pytest.raises(ValueError):
+        RecheckData.from_dict({"reenabled": [3], "unsilenced": [], "protected_now": [], "fingerprint_changed": True, "bisect_in_progress": False})
+
+
+def test_import_plan_from_dict():
+    plan = ImportPlan.from_dict(
+        {"rows": [{"package": "a.b", "kind": "silenced", "why": "w", "installed": False, "blocked": None}]}
+    )
+    assert plan.rows[0].installed is False and plan.rows[0].blocked is None
+    with pytest.raises(ValueError):
+        ImportPlan.from_dict({"rows": [{"package": "a.b", "kind": "silenced", "why": "w", "installed": "no"}]})
+    with pytest.raises(ValueError):
+        ImportPlan.from_dict({"rows": [{"package": "a.b", "kind": "other", "why": "w", "installed": True}]})
+
+
+def test_reboot_result_from_dict():
+    ok = RebootResult.from_dict(
+        {"status": "ok", "message": "m", "next": None, "checks": [{"check": "Device", "status": "PASS", "detail": "d"}]}
+    )
+    assert ok.next is None and ok.checks[0].status == "PASS"
+    off = RebootResult.from_dict({"status": "wifi_dropped", "message": "m", "next": "n", "checks": []})
+    assert off.next == "n" and off.checks == ()
+    with pytest.raises(ValueError):
+        RebootResult.from_dict({"status": "rebooted", "message": "m"})
+    with pytest.raises(ValueError):
+        RebootResult.from_dict({"status": "ok", "message": "m", "checks": [{"check": "", "status": "PASS"}]})
+
+
+def test_connect_event_hints():
+    base = {"event": "connected", "message": "ok", "next": ""}
+    assert ConnectEvent.from_dict(base).hints == ()
+    event = ConnectEvent.from_dict(
+        {**base, "hints": [{"code": "xiaomi_security_settings", "message": "m", "next": "n"}]}
+    )
+    assert event.hints == (Hint("xiaomi_security_settings", "m", "n"),)
+    with pytest.raises(ValueError):
+        ConnectEvent.from_dict({**base, "hints": "x"})
+    with pytest.raises(ValueError):
+        ConnectEvent.from_dict({**base, "hints": [{"message": "m"}]})
