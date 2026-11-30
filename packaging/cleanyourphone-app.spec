@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for the CleanYourPhone desktop app (onedir).
 
-The sidecar and its profiles are staged under ``<repo>/resources`` by
+The sidecar, its profiles and (CLI 0.5.0+) its ads catalog are staged under ``<repo>/resources`` by
 ``scripts/build-cli-sidecar.ps1``. ``contents_directory='.'`` keeps
 ``resources`` and the app executable together at the root of
 ``dist/CleanYourPhone`` so both the installer and the smoke commands use the
@@ -51,6 +51,9 @@ a = Analysis(
 )
 a.datas += Tree(str(RESOURCES / "cli"), prefix="resources/cli")
 a.datas += Tree(str(RESOURCES / "profiles"), prefix="resources/profiles")
+# The ads catalog exists from CLI 0.5.0; an older pinned sidecar has none.
+if (RESOURCES / "catalog" / "ads.json").is_file():
+    a.datas += Tree(str(RESOURCES / "catalog"), prefix="resources/catalog")
 
 pyz = PYZ(a.pure)
 

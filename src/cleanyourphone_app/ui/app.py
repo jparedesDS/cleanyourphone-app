@@ -64,6 +64,16 @@ def bundled_profiles_dir() -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
+def bundled_catalog_dir() -> Path | None:
+    """The ads catalog staged next to the sidecar (CLI 0.5.0 and later).
+
+    A frozen sidecar cannot find ``catalog/ads.json`` by itself: PyInstaller
+    does not copy the wheel's data files, so the app passes this path.
+    """
+    candidate = bundle_root() / "resources" / "catalog"
+    return candidate if candidate.is_dir() else None
+
+
 def bundled_sidecar() -> Path | None:
     candidate = bundle_root() / "resources" / "cli" / "cleanyourphone.exe"
     return candidate if candidate.is_file() else None
@@ -80,7 +90,7 @@ def sidecar_command() -> tuple[str, ...]:
 def runtime_environment(adb_path: str | None) -> dict[str, str]:
     """Build the environment every sidecar call inherits.
 
-    Profiles are read from the install directory; backup and state always live
+    Profiles and the ads catalog are read from the install directory; backup and state always live
     under the user's home so an uninstall never deletes a phone backup.
     """
     home = Path.home() / ".cleanyourphone"
@@ -91,6 +101,9 @@ def runtime_environment(adb_path: str | None) -> dict[str, str]:
     profiles = bundled_profiles_dir()
     if profiles is not None:
         env["CLEANYOURPHONE_PROFILES"] = str(profiles)
+    catalog = bundled_catalog_dir()
+    if catalog is not None:
+        env["CLEANYOURPHONE_CATALOG"] = str(catalog)
     if adb_path:
         env["ADB"] = adb_path
     return env

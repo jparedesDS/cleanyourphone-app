@@ -15,6 +15,9 @@
 .PARAMETER Python
     Python executable used for the sidecar and app builds. Defaults to "python".
 
+.PARAMETER ExpectedSidecarVersion
+    The exact `--version` line the bundled sidecar must print.
+
 .PARAMETER SkipSidecar
     Reuse resources/ from a previous sidecar build. CI uses this to keep the
     build steps separate.
@@ -26,6 +29,7 @@
 [CmdletBinding()]
 param(
     [string]$Python = "python",
+    [string]$ExpectedSidecarVersion = "CleanYourPhone 0.3.4",
     [switch]$SkipSidecar,
     [switch]$SkipInstaller
 )
@@ -42,6 +46,7 @@ $AppDist = Join-Path $Dist "CleanYourPhone"
 $AppExe = Join-Path $AppDist "CleanYourPhone.exe"
 $SidecarExe = Join-Path $AppDist "resources\cli\cleanyourphone.exe"
 $DistProfiles = Join-Path $AppDist "resources\profiles"
+$DistCatalog = Join-Path $AppDist "resources\catalog"
 $SetupExe = Join-Path $Dist "CleanYourPhone-Setup-0.4.0.exe"
 
 function Invoke-Native {
@@ -142,12 +147,16 @@ if (-not (Test-Path $AppExe)) {
 # 3. Smoke-test the shipped executables.
 # ---------------------------------------------------------------------------
 $previousProfiles = $env:CLEANYOURPHONE_PROFILES
+$previousCatalog = $env:CLEANYOURPHONE_CATALOG
 try {
     $env:CLEANYOURPHONE_PROFILES = $DistProfiles
+    if (Test-Path (Join-Path $DistCatalog "ads.json")) {
+        $env:CLEANYOURPHONE_CATALOG = $DistCatalog
+    }
 
     $sidecarVersion = (& $SidecarExe "--version" | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $sidecarVersion -ne "CleanYourPhone 0.3.4") {
-        throw "Sidecar smoke test failed: expected 'CleanYourPhone 0.3.4', got '$sidecarVersion' (exit $LASTEXITCODE)."
+    if ($LASTEXITCODE -ne 0 -or $sidecarVersion -ne $ExpectedSidecarVersion) {
+        throw "Sidecar smoke test failed: expected '$ExpectedSidecarVersion', got '$sidecarVersion' (exit $LASTEXITCODE)."
     }
 
     $sidecarValidation = (& $SidecarExe "validate" | Out-String).Trim()
@@ -161,6 +170,12 @@ finally {
     }
     else {
         $env:CLEANYOURPHONE_PROFILES = $previousProfiles
+    }
+    if ($null -eq $previousCatalog) {
+        Remove-Item Env:\CLEANYOURPHONE_CATALOG -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:CLEANYOURPHONE_CATALOG = $previousCatalog
     }
 }
 

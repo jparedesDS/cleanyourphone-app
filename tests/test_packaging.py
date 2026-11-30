@@ -156,6 +156,52 @@ def test_runtime_environment_points_the_sidecar_at_bundled_data(
     assert env["ADB"] == "C:/tools/adb.exe"
 
 
+def test_runtime_environment_points_the_sidecar_at_the_bundled_ads_catalog(
+    tmp_path, monkeypatch
+):
+    """A frozen sidecar cannot find catalog/ads.json on its own (PyInstaller
+    does not copy wheel data-files), so the app hands it the staged copy."""
+    from cleanyourphone_app.ui import app as app_module
+
+    (tmp_path / "resources" / "catalog").mkdir(parents=True)
+    monkeypatch.setattr(app_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(app_module.sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    env = app_module.runtime_environment(None)
+
+    assert env["CLEANYOURPHONE_CATALOG"] == str(tmp_path / "resources" / "catalog")
+
+
+def test_runtime_environment_omits_the_catalog_when_none_is_bundled(
+    tmp_path, monkeypatch
+):
+    from cleanyourphone_app.ui import app as app_module
+
+    monkeypatch.setattr(app_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(app_module.sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    assert "CLEANYOURPHONE_CATALOG" not in app_module.runtime_environment(None)
+
+
+def test_sidecar_build_stages_and_checks_the_ads_catalog_when_the_cli_has_one():
+    script = read(SIDECAR_SCRIPT)
+    assert "resources\catalog" in script
+    assert "ads.json" in script
+    assert "CLEANYOURPHONE_CATALOG" in script
+    assert "$ExpectedVersion" in script
+
+
+def test_app_spec_bundles_the_ads_catalog_when_staged():
+    spec = read(SPEC)
+    assert 'RESOURCES / "catalog"' in spec
+    assert 'prefix="resources/catalog"' in spec
+
+
+def test_app_build_smoke_test_points_the_sidecar_at_the_bundled_catalog():
+    script = read(APP_SCRIPT)
+    assert "CLEANYOURPHONE_CATALOG" in script
+
+
 def test_bundled_sidecar_command_is_used_when_the_exe_exists(tmp_path, monkeypatch):
     from cleanyourphone_app.ui import app as app_module
 

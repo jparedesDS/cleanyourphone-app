@@ -9,6 +9,10 @@
 
         resources/cli/cleanyourphone.exe   (plus the onedir files)
         resources/profiles/                 (the pinned profile catalog)
+        resources/catalog/                  (the ads catalog, CLI 0.5.0 and later)
+
+    A frozen sidecar cannot find catalog/ads.json by itself (PyInstaller does
+    not copy the wheel's data files), so the app passes CLEANYOURPHONE_CATALOG.
 
     The frozen sidecar is smoke-tested with --version and validate before the
     script succeeds. It is a console-subsystem program; the app launches every
@@ -16,6 +20,12 @@
 
 .PARAMETER CliVersion
     Git tag of the CLI to build. The app ships v0.3.4.
+
+.PARAMETER ExpectedVersion
+    The exact `--version` line the frozen sidecar must print.
+
+.PARAMETER ExpectedProfiles
+    How many profiles `validate` must report.
 
 .PARAMETER Python
     Python executable used for pip, venv and PyInstaller. Defaults to "python".
@@ -27,6 +37,8 @@
 param(
     [string]$CliVersion = "v0.3.4",
     [string]$RepoUrl = "https://github.com/jparedesDS/cleanyourphone",
+    [string]$ExpectedVersion = "CleanYourPhone 0.3.4",
+    [int]$ExpectedProfiles = 157,
     [string]$Python = "python",
     [switch]$Force
 )
@@ -48,6 +60,7 @@ $SpecDir = Join-Path $Build "cli-spec"
 
 $CliTarget = Join-Path $Root "resources\cli"
 $ProfilesTarget = Join-Path $Root "resources\profiles"
+$CatalogTarget = Join-Path $Root "resources\catalog"
 $FrozenExe = Join-Path $CliTarget "cleanyourphone.exe"
 
 function Invoke-Native {
@@ -188,6 +201,13 @@ Copy-Item -Path (Join-Path $Dist "cleanyourphone\*") -Destination $CliTarget -Re
 Remove-IfPresent $ProfilesTarget
 Copy-Item -Path (Join-Path $Source "profiles") -Destination $ProfilesTarget -Recurse -Force
 
+Remove-IfPresent $CatalogTarget
+$SourceCatalog = Join-Path $Source "catalog"
+$HasCatalog = Test-Path (Join-Path $SourceCatalog "ads.json")
+if ($HasCatalog) {
+    Copy-Item -Path $SourceCatalog -Destination $CatalogTarget -Recurse -Force
+}
+
 if (-not (Test-Path $FrozenExe)) {
     throw "The frozen sidecar was not staged at $FrozenExe."
 }
@@ -199,23 +219,45 @@ if (-not (Test-Path (Join-Path $ProfilesTarget "schema.json"))) {
 # 5. Smoke-test the exact executable that ships.
 # ---------------------------------------------------------------------------
 $previousProfiles = $env:CLEANYOURPHONE_PROFILES
+$previousCatalog = $env:CLEANYOURPHONE_CATALOG
 try {
     $env:CLEANYOURPHONE_PROFILES = $ProfilesTarget
+    if ($HasCatalog) {
+        $env:CLEANYOURPHONE_CATALOG = $CatalogTarget
+    }
 
     $version = (& $FrozenExe "--version" | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "The frozen sidecar --version failed with exit code $LASTEXITCODE."
     }
-    if ($version -ne "CleanYourPhone 0.3.4") {
-        throw "Expected sidecar version 'CleanYourPhone 0.3.4', got '$version'."
+    if ($version -ne $ExpectedVersion) {
+        throw "Expected sidecar version '$ExpectedVersion', got '$version'."
     }
 
     $validation = (& $FrozenExe "validate" | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "The frozen sidecar validate failed with exit code $LASTEXITCODE.`n$validation"
     }
-    if ($validation -notmatch 'OK: 157 profile\(s\) valid') {
-        throw "Expected validate to report 157 profiles, got:`n$validation"
+    if ($validation -notmatch "OK: $ExpectedProfiles profile\(s\) valid") {
+        throw "Expected validate to report $ExpectedProfiles profiles, got:`n$validation"
+    }
+
+    if ($HasCatalog) {
+        # `ads` reads the catalog before it looks for a phone, so with no phone
+        # it must fail on the phone, never on the catalog.
+        $previousErrorAction = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $adsOutput = (& $FrozenExe "ads" "--json" 2>&1 | Out-String)
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorAction
+        }
+        # The expected failure (no phone) must not leak out as the script's exit code.
+        $global:LASTEXITCODE = 0
+        if ($adsOutput -match "ads catalog") {
+            throw "The frozen sidecar cannot read the staged ads catalog:`n$adsOutput"
+        }
     }
 }
 finally {
@@ -225,11 +267,20 @@ finally {
     else {
         $env:CLEANYOURPHONE_PROFILES = $previousProfiles
     }
+    if ($null -eq $previousCatalog) {
+        Remove-Item Env:\CLEANYOURPHONE_CATALOG -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:CLEANYOURPHONE_CATALOG = $previousCatalog
+    }
 }
 
 Write-Host ""
 Write-Host "Sidecar ready."
 Write-Host "  executable: $FrozenExe"
 Write-Host "  profiles:   $ProfilesTarget"
+if ($HasCatalog) {
+    Write-Host "  catalog:    $CatalogTarget"
+}
 Write-Host "  version:    $version"
 Write-Host "  validate:   $($validation.Split("`n")[-1])"
