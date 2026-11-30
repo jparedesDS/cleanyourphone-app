@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from typing import Any
@@ -135,6 +136,117 @@ BENCH_PATHS = [
     "C:/fake/bench/20260101_000000_before.json",
 ]
 
+ADS = {
+    "brand": "xiaomi",
+    "sdk": 34,
+    "silence_supported": True,
+    "rows": [
+        {
+            "package": "com.miui.msa.global",
+            "kind": "ads",
+            "action": "disable",
+            "name": "MSA",
+            "what": "Shows ads inside system apps.",
+            "breaks": "Nothing you will notice.",
+        },
+        {
+            "package": "com.facebook.system",
+            "kind": "preload",
+            "action": "silence",
+            "name": "Facebook App Installer",
+            "what": "Preinstalled helper that sends promotions.",
+            "breaks": "Nothing.",
+        },
+    ],
+    "guides": [
+        {
+            "brand": "xiaomi",
+            "title": "Turn off personalised ads on Xiaomi",
+            "steps": ["Open Settings.", "Open Passwords and security."],
+            "open": [{"package": "com.miui.msa.global", "screen": "app"}],
+        }
+    ],
+}
+
+BISECT = {
+    "state": "testing",
+    "testing": [{"kind": "disabled", "package": "com.miui.msa.global"}],
+    "remaining": 4,
+    "steps_left": 3,
+    "culprit": None,
+    "pending": None,
+    "together": [],
+}
+
+COMMON = {
+    "brand": "xiaomi",
+    "sdk": 34,
+    "tested_android": True,
+    "rows": [
+        {
+            "package": "com.google.android.apps.youtube.music",
+            "name": {"en": "YouTube Music", "es": "YouTube Music"},
+            "what": {"en": "Music player.", "es": "Reproductor de musica."},
+            "breaks": {"en": "Nothing else.", "es": "Nada mas."},
+            "risk": "low",
+            "alternative": {"en": "Any music app.", "es": "Cualquier app de musica."},
+        },
+        {
+            "package": "com.example.nothing",
+            "name": {"en": "Example", "es": "Ejemplo"},
+            "what": {"en": "Demo.", "es": "Demo."},
+            "breaks": {"en": "Nothing.", "es": "Nada."},
+            "risk": "low",
+            "alternative": None,
+        },
+    ],
+}
+
+RECHECK = {
+    "reenabled": ["com.miui.msa.global"],
+    "unsilenced": [],
+    "protected_now": [
+        {"package": "com.android.updater", "reason": "system updates"}
+    ],
+    "fingerprint_changed": True,
+    "bisect_in_progress": False,
+}
+
+IMPORT_PLAN = {
+    "rows": [
+        {
+            "package": "com.miui.msa.global",
+            "kind": "disabled",
+            "why": "manual",
+            "installed": True,
+            "blocked": None,
+        },
+        {
+            "package": "com.android.updater",
+            "kind": "disabled",
+            "why": "manual",
+            "installed": True,
+            "blocked": "system updates",
+        },
+    ]
+}
+
+REBOOT = {
+    "status": "ok",
+    "message": "The phone restarted and every check passed.",
+    "next": None,
+    "checks": VERIFY_CHECKS,
+}
+
+REPORT = {
+    "path": "C:/fake/backup/report.md",
+    "identified": True,
+    "packages": {"com.miui.msa.global": {"why": "ads", "at": "now", "profile": ""}},
+    "silenced": {"com.facebook.system": {"why": "ads", "at": "now"}},
+    "checks": VERIFY_CHECKS,
+    "dns": {"mode": "off", "specifier": ""},
+}
+
 ENV_KEYS = (
     "ADB",
     "CLEANYOURPHONE_PROFILES",
@@ -205,6 +317,48 @@ def _dns(rest: list[str]) -> int:
 
     print(f"error: unknown dns command {subcommand}", file=sys.stderr)
     return 2
+
+
+def _connect_script() -> list[str]:
+    """The NDJSON lines to emit: `$FAKE_CLI_CONNECT_SCRIPT` is a file path or the text itself."""
+    script = os.environ.get("FAKE_CLI_CONNECT_SCRIPT", "")
+    try:
+        if script and os.path.isfile(script):
+            with open(script, encoding="utf-8") as handle:
+                script = handle.read()
+    except (OSError, ValueError):
+        pass
+    return script.splitlines()
+
+
+def _connect() -> int:
+    """Stream the scripted events one line at a time, like `--json connect`.
+
+    `FAKE_CLI_CONNECT_DELAY` is the pause after each line (default 0.02 s),
+    `FAKE_CLI_CONNECT_STDERR_BYTES` floods stderr first (to prove the client
+    drains it) and `FAKE_CLI_CONNECT_HOLD` keeps the process alive after the
+    last line, like a CLI still waiting for the phone. `FAKE_CLI_CONNECT_ORPHAN`
+    leaves a child running for that many seconds that holds stdout open after
+    this process exits.
+    """
+    flood = int(os.environ.get("FAKE_CLI_CONNECT_STDERR_BYTES", "0") or "0")
+    if flood:
+        sys.stderr.write("e" * flood + "\n")
+        sys.stderr.flush()
+    delay = float(os.environ.get("FAKE_CLI_CONNECT_DELAY", "0.02") or "0")
+    for line in _connect_script():
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+        time.sleep(delay)
+    hold = float(os.environ.get("FAKE_CLI_CONNECT_HOLD", "0") or "0")
+    if hold:
+        time.sleep(hold)
+    orphan = os.environ.get("FAKE_CLI_CONNECT_ORPHAN", "")
+    if orphan:
+        subprocess.Popen(
+            [sys.executable, "-c", f"import time; time.sleep({float(orphan)})"]
+        )
+    return _exit_code("CONNECT")
 
 
 def _bench(rest: list[str]) -> int:
@@ -305,8 +459,71 @@ def main(argv: list[str]) -> int:
     if command == "dns":
         return _dns(rest)
 
+    if command == "ads":
+        if rest[:1] == ["open"]:
+            print("Opened on the phone. Look at the screen and flip the switch yourself.")
+            return _exit_code("ADS_OPEN")
+        print(_json_text("ads", ADS))
+        return _exit_code("ADS")
+
+    if command == "common":
+        code = _exit_code("COMMON")
+        if code == 2:
+            print("error: Android 5 and older can only be read", file=sys.stderr)
+            return code
+        print(_json_text("common", COMMON))
+        return code
+
+    if command in ("silence", "unsilence"):
+        print(f"{command}d " + ", ".join(rest))
+        return _exit_code(command.upper())
+
+    if command == "bisect":
+        code = _exit_code("BISECT")
+        if code == 2:
+            print("SKIP com.example.gone: not installed on this phone any more", file=sys.stderr)
+            print(
+                "error: the last step did not finish; run `cleanyourphone bisect fixed` again",
+                file=sys.stderr,
+            )
+            return code
+        print(_json_text("bisect", BISECT))
+        return code
+
+    if command == "enable":
+        print("Enabled " + ", ".join(rest))
+        return _exit_code("ENABLE")
+
+    if command == "recheck":
+        print(_json_text("recheck", RECHECK))
+        return _exit_code("RECHECK")
+
+    if command == "report":
+        print("Report written to C:/fake/backup/report.md")
+        print(_json_text("report", REPORT))
+        return _exit_code("REPORT")
+
+    if command == "reapply":
+        print("Reapplied." if "--yes" in rest else "Dry run. Re-run with --yes.")
+        return _exit_code("REAPPLY")
+
+    if command == "export":
+        print(f"Selection written to {_option(rest, '--out', '(stdout)')}")
+        return _exit_code("EXPORT")
+
+    if command == "import":
+        print(_json_text("import", IMPORT_PLAN))
+        return _exit_code("IMPORT")
+
+    if command == "reboot":
+        print(_json_text("reboot", REBOOT))
+        return _exit_code("REBOOT")
+
     if command == "bench":
         return _bench(rest)
+
+    if command == "connect":
+        return _connect()
 
     if command == "backup":
         print("Backup written to C:/fake/backup/session")

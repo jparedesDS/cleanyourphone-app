@@ -26,6 +26,7 @@ from cleanyourphone_app.domain.models import ProbeData
 from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.services.backup import BackupStore
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.workers import BackgroundCall
 
@@ -75,7 +76,9 @@ class BackupPage(Page):
         self._call.succeeded.connect(self._backup_succeeded)
         self._call.failed.connect(self._backup_failed)
         self._call.finished.connect(self._backup_finished)
+        self._waiting = False
         self._build_ui()
+        context.write_lock.subscribe(self._lock_changed)
         self.retranslate()
 
     @property
@@ -105,6 +108,12 @@ class BackupPage(Page):
         self.busy_label.setProperty("role", "muted")
         self.busy_label.setWordWrap(True)
         self.busy_label.hide()
+
+        self.wait_label = QLabel(self)
+        self.wait_label.setObjectName("backup_wait_label")
+        self.wait_label.setProperty("role", "warning")
+        self.wait_label.setWordWrap(True)
+        self.wait_label.hide()
 
         self.done_label = QLabel(self)
         self.done_label.setProperty("role", "success")
@@ -144,6 +153,7 @@ class BackupPage(Page):
         layout.addWidget(self.body_label)
         layout.addWidget(self.no_skip_label)
         layout.addWidget(self.busy_label)
+        layout.addWidget(self.wait_label)
         layout.addWidget(self.done_label)
         layout.addWidget(self.path_caption)
         layout.addWidget(self.path_label)
@@ -157,6 +167,13 @@ class BackupPage(Page):
         """Start the backup worker, unless one is active or already done."""
         if self._completed or self._busy or self._call.active:
             return
+        if self.phone_busy_elsewhere():
+            # Another write is running; start when it finishes (see _lock_changed).
+            self._waiting = True
+            self._render_wait()
+            return
+        self._waiting = False
+        self._render_wait()
 
         serial = self.context.session.serial
         probe = self.context.session.probe
@@ -183,6 +200,7 @@ class BackupPage(Page):
             self._show_error("backup.failed")
             return
         started_at = time.time()
+        self.context.write_lock.acquire(self)
         self._set_busy(True)
 
         def call() -> tuple[object, Path | None, bool]:
@@ -197,6 +215,7 @@ class BackupPage(Page):
 
         if not self._call.start(call):
             self._set_busy(False)
+            self.context.write_lock.release(self)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -210,7 +229,10 @@ class BackupPage(Page):
     def reset(self) -> None:
         """Return to a pristine page for a new session."""
         self._call.shutdown(5000)
+        self.context.write_lock.release(self)
         self._busy = False
+        self._waiting = False
+        self.wait_label.hide()
         self._has_run = False
         self._completed = False
         self.backup_path = None
@@ -246,7 +268,15 @@ class BackupPage(Page):
         self.path_caption.show()
         self.path_label.setText(str(folder))
         self.path_label.show()
-        self._go("review")
+        # The backup is mandatory on every path; only the review differs. A
+        # selection reviewed before the backup (a loaded selection file) goes
+        # straight to Apply.
+        session = self.context.session
+        if session.path == "ads" and session.ads_actions:
+            self._go("apply")
+            return
+        review = {"ads": "ads_review", "common": "common_review"}
+        self._go(review.get(session.path, "review"))
 
     def _backup_failed(self, error: object) -> None:
         logging.getLogger(LOGGER_NAME).warning(
@@ -256,6 +286,19 @@ class BackupPage(Page):
 
     def _backup_finished(self) -> None:
         self._set_busy(False)
+        self.context.write_lock.release(self)
+
+    def _lock_changed(self) -> None:
+        self._render_wait()
+        if self._waiting and not self.context.write_lock.busy and self.isVisible():
+            self.run()
+
+    def _render_wait(self) -> None:
+        waiting = self._waiting and self.phone_busy_elsewhere()
+        set_text(self.wait_label, self.tr("common.wait_phone"))
+        self.wait_label.setAccessibleName(self.wait_label.text())
+        self.wait_label.setVisible(waiting)
+        self.retry_button.setEnabled(not self._busy and not self.phone_busy_elsewhere())
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -264,7 +307,7 @@ class BackupPage(Page):
             self.done_label.hide()
             self.path_caption.hide()
             self.path_label.hide()
-            self.busy_label.setText(self.tr("backup.running"))
+            set_text(self.busy_label, self.tr("backup.running"))
             self.busy_label.show()
             self.retry_button.hide()
         else:

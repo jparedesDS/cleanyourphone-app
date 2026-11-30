@@ -42,7 +42,7 @@ where = ["src"]
 version = { attr = "cleanyourphone_app.version.__version__" }
 
 [tool.setuptools.package-data]
-cleanyourphone_app = ["ui/theme.qss", "i18n/*.json", "resources/*"]
+cleanyourphone_app = ["ui/theme.qss", "i18n/*.json", "resources/*", "resources/ads/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -28,7 +28,7 @@ DIST = APP_ROOT / "dist"
 APP_EXE = DIST / "CleanYourPhone" / "CleanYourPhone.exe"
 SIDECAR_EXE = DIST / "CleanYourPhone" / "resources" / "cli" / "cleanyourphone.exe"
 BUNDLED_PROFILES = DIST / "CleanYourPhone" / "resources" / "profiles"
-SETUP_EXE = DIST / "CleanYourPhone-Setup-0.2.3.exe"
+SETUP_EXE = DIST / "CleanYourPhone-Setup-0.5.0.exe"
 
 
 def read(path: Path) -> str:
@@ -43,7 +43,7 @@ def read(path: Path) -> str:
 def test_sidecar_build_pins_the_cli_tag_and_builds_a_onedir_exe():
     script = read(SIDECAR_SCRIPT)
     assert "https://github.com/jparedesDS/cleanyourphone" in script
-    assert "v0.3.4" in script
+    assert "v0.6.0" in script
     assert "v0.2.3" not in script
     assert ".build/cli-src" in script
     assert ".build/cli-venv" in script
@@ -52,8 +52,8 @@ def test_sidecar_build_pins_the_cli_tag_and_builds_a_onedir_exe():
     assert "--name" in script and "cleanyourphone" in script
     assert "Lib/site-packages" in script
     assert "profiles" in script
-    assert "CleanYourPhone 0.3.4" in script
-    assert "157" in script
+    assert "CleanYourPhone 0.6.0" in script
+    assert "176" in script
 
 
 def test_app_build_runs_the_sidecar_then_the_installer():
@@ -63,8 +63,8 @@ def test_app_build_runs_the_sidecar_then_the_installer():
     assert "installer.iss" in script
     assert "ISCC" in script
     assert "CleanYourPhone.exe" in script
-    assert "CleanYourPhone 0.3.4" in script
-    assert "CleanYourPhone-Setup-0.2.3.exe" in script
+    assert "CleanYourPhone 0.6.0" in script
+    assert "CleanYourPhone-Setup-0.5.0.exe" in script
 
 
 # ---------------------------------------------------------------------------
@@ -79,6 +79,8 @@ def test_app_spec_bundles_the_ui_theme_translations_sidecar_and_profiles():
     assert "resources" in spec
     assert "resources\\cli" in spec or "resources/cli" in spec
     assert "resources\\profiles" in spec or "resources/profiles" in spec
+    assert "resources/ads" in spec or "resources\ads" in spec
+    assert "*.png" in spec
     assert "COLLECT" in spec
     assert "contents_directory" in spec
     assert "CleanYourPhone" in spec
@@ -95,7 +97,7 @@ def test_installer_is_per_user_and_never_touches_user_data():
     assert "PrivilegesRequired=lowest" in iss
     assert r"{autoprograms}\CleanYourPhone" in iss
     assert "THIRD_PARTY_NOTICES.md" in iss
-    assert "CleanYourPhone-Setup-0.2.3" in iss
+    assert "CleanYourPhone-Setup-0.5.0" in iss
     assert not re.search(r"(?m)^\[UninstallDelete\]", iss)
 
 
@@ -121,11 +123,13 @@ def test_ci_builds_smokes_and_uploads_the_installer():
     assert "build-app.ps1" in workflow
     assert r"dist\CleanYourPhone\resources\cli\cleanyourphone.exe --version" in workflow
     assert r"dist\CleanYourPhone\CleanYourPhone.exe --version" in workflow
-    assert "CleanYourPhone 0.3.4" in workflow
+    assert "CleanYourPhone 0.6.0" in workflow
     assert "CleanYourPhone 0.2.3" not in workflow
+    assert "CleanYourPhone app 0.3.0" not in workflow
+    assert "CleanYourPhone app 0.5.0" in workflow
     assert "choco install innosetup" in workflow
     assert "actions/upload-artifact" in workflow
-    assert "CleanYourPhone-Setup-0.2.3.exe" in workflow
+    assert "CleanYourPhone-Setup-0.5.0.exe" in workflow
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +154,60 @@ def test_runtime_environment_points_the_sidecar_at_bundled_data(
     )
     assert env["CLEANYOURPHONE_STATE"] == str(Path.home() / ".cleanyourphone")
     assert env["ADB"] == "C:/tools/adb.exe"
+
+
+def test_runtime_environment_points_the_sidecar_at_the_bundled_ads_catalog(
+    tmp_path, monkeypatch
+):
+    """A frozen sidecar cannot find catalog/ads.json on its own (PyInstaller
+    does not copy wheel data-files), so the app hands it the staged copy."""
+    from cleanyourphone_app.ui import app as app_module
+
+    (tmp_path / "resources" / "catalog").mkdir(parents=True)
+    monkeypatch.setattr(app_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(app_module.sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    env = app_module.runtime_environment(None)
+
+    assert env["CLEANYOURPHONE_CATALOG"] == str(tmp_path / "resources" / "catalog")
+
+
+def test_runtime_environment_omits_the_catalog_when_none_is_bundled(
+    tmp_path, monkeypatch
+):
+    from cleanyourphone_app.ui import app as app_module
+
+    monkeypatch.setattr(app_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(app_module.sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    assert "CLEANYOURPHONE_CATALOG" not in app_module.runtime_environment(None)
+
+
+def test_sidecar_build_stages_and_checks_the_ads_catalog_when_the_cli_has_one():
+    script = read(SIDECAR_SCRIPT)
+    assert "resources\catalog" in script
+    assert "ads.json" in script
+    assert "CLEANYOURPHONE_CATALOG" in script
+    assert "$ExpectedVersion" in script
+
+
+def test_app_spec_bundles_the_ads_catalog_when_staged():
+    spec = read(SPEC)
+    assert 'RESOURCES / "catalog"' in spec
+    assert 'prefix="resources/catalog"' in spec
+
+
+def test_app_build_validate_smoke_uses_the_expected_profiles_parameter():
+    script = read(APP_SCRIPT)
+    assert re.search(r"\[int\]\$ExpectedProfiles\s*=\s*176", script)
+    # The smoke check reads the parameter; the count is not hard-coded.
+    assert r"OK: $ExpectedProfiles profile\(s\) valid" in script
+    assert "OK: 176 profile" not in script
+
+
+def test_app_build_smoke_test_points_the_sidecar_at_the_bundled_catalog():
+    script = read(APP_SCRIPT)
+    assert "CLEANYOURPHONE_CATALOG" in script
 
 
 def test_bundled_sidecar_command_is_used_when_the_exe_exists(tmp_path, monkeypatch):
@@ -197,14 +255,14 @@ def test_built_sidecar_reports_the_pinned_version():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "CleanYourPhone 0.3.4"
+    assert result.stdout.strip() == "CleanYourPhone 0.6.0"
 
 
 @pytest.mark.skipif(
     not SIDECAR_EXE.is_file() or not BUNDLED_PROFILES.is_dir(),
     reason="sidecar and profiles have not been built",
 )
-def test_built_sidecar_validates_157_profiles():
+def test_built_sidecar_validates_176_profiles():
     result = subprocess.run(
         [str(SIDECAR_EXE), "validate"],
         capture_output=True,
@@ -213,7 +271,7 @@ def test_built_sidecar_validates_157_profiles():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "157 profile(s) valid" in result.stdout
+    assert "176 profile(s) valid" in result.stdout
 
 
 @pytest.mark.skipif(not APP_EXE.is_file(), reason="app has not been built")
@@ -225,7 +283,7 @@ def test_built_app_reports_its_version():
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "CleanYourPhone app 0.2.3"
+    assert result.stdout.strip() == "CleanYourPhone app 0.5.0"
 
 
 @pytest.mark.skipif(not SETUP_EXE.is_file(), reason="installer has not been built")
@@ -236,4 +294,24 @@ def test_installer_artifact_exists():
 def _sidecar_env() -> dict[str, str]:
     env = dict(os.environ)
     env["CLEANYOURPHONE_PROFILES"] = str(BUNDLED_PROFILES)
+    catalog = BUNDLED_PROFILES.parent / "catalog"
+    if (catalog / "ads.json").is_file():
+        # The app passes the bundled catalog to the frozen sidecar the same way.
+        env["CLEANYOURPHONE_CATALOG"] = str(catalog)
     return env
+
+
+def test_readmes_describe_the_search_and_the_banner_truthfully():
+    english = " ".join((APP_ROOT / "README.md").read_text(encoding="utf-8").split())
+    spanish = " ".join((APP_ROOT / "README.es.md").read_text(encoding="utf-8").split())
+    assert "turns your changes back on by halves" in english
+    assert "appears at launch only if an update turned something back on" in english
+    assert "vuelve a activar los cambios por mitades" in spanish
+    assert "aparece un aviso solo si una actualización volvió a activar algo" in spanish
+    assert "disables changes in small groups" not in english
+    assert "desactiva los cambios en grupos" not in spanish
+
+
+def test_sidecar_build_stages_the_whole_catalog_folder_so_packages_json_ships():
+    script = (APP_ROOT / "scripts" / "build-cli-sidecar.ps1").read_text(encoding="utf-8")
+    assert "Copy-Item -Path $SourceCatalog -Destination $CatalogTarget -Recurse" in script

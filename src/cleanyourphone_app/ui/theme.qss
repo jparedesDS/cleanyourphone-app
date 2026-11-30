@@ -124,6 +124,16 @@ QFrame#UpdateBanner {
     border-bottom: 1px solid #A78BFA;
 }
 
+QFrame#RecheckBanner {
+    background-color: #2A2C31;
+    border-bottom: 1px solid #F59E0B;
+}
+
+QFrame#RecheckBanner QLabel {
+    color: #F3F1EC;
+    font-size: 13px;
+}
+
 QFrame#UpdateBanner QLabel {
     color: #F3F1EC;
     font-size: 13px;
@@ -157,6 +167,20 @@ QFrame#UndoFallback,
 QFrame#DocumentedNotice {
     background-color: #1B1C21;
     border: 1px solid #A78BFA;
+    border-radius: 8px;
+}
+
+/* The recommended ads path on Check: a calm, accent-tinted card. */
+QFrame#AdsChoiceCard {
+    background-color: #1B1C21;
+    border: 2px solid #A78BFA;
+    border-radius: 10px;
+}
+
+/* Steps the person did on the phone: informational, not a change we made. */
+QFrame#ManualStepsCard {
+    background-color: #17181C;
+    border: 1px dashed #6B7280;
     border-radius: 8px;
 }
 
@@ -218,6 +242,12 @@ QPushButton[primary="true"]:disabled {
     background-color: #1B1C21;
     color: #A19E96;
     border-color: #1B1C21;
+}
+
+QPushButton[role="answer"] {
+    font-size: 16px;
+    font-weight: 600;
+    padding: 14px 22px;
 }
 
 QPushButton[role="language"] {

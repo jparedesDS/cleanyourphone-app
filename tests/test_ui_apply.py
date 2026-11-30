@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 from pathlib import Path
 
@@ -913,7 +914,9 @@ def test_undo_asks_for_confirmation_and_shows_the_dry_run_summary(qtbot):
 
     assert controller.preview_calls == 1
     assert controller.undo_calls == 0
-    assert "WOULD ENABLE com.example.disabled" in page.dry_run_output.text()
+    assert page.dry_run_output.text() == (
+        "Se volverán a activar estas apps: com.example.disabled."
+    )
     assert page.dry_run_output.isVisibleTo(page) is True
     assert "sesiones anteriores" in page.confirm_body_label.text()
 
@@ -1148,7 +1151,7 @@ def test_preview_failure_keeps_the_failed_summary_and_scoped_copy(qtbot):
             ("restore", "--dry-run"), 1, "", "journal unavailable"
         )
     )
-    window.done_page._controller = undo_controller
+    window.done_page._injected_controller = undo_controller
 
     window.apply_page.apply_button.click()
     qtbot.waitUntil(
@@ -1180,3 +1183,35 @@ def test_preview_failure_keeps_the_failed_summary_and_scoped_copy(qtbot):
     assert "no se ha cambiado nada" not in text
     assert "nothing has been changed" not in text
     assert "deshacer" in text
+
+
+def test_profile_path_done_never_shows_the_ads_manual_card(qtbot):
+    context = review_context(("com.example.a",))
+    page = DonePage(context, controller=FakeUndoController())
+    qtbot.addWidget(page)
+
+    page.show_summary(make_summary())
+    page.show()
+
+    assert context.session.path == "profile"
+    assert page.manual_card.isVisibleTo(page) is False
+    assert page.count_label.text().endswith("apps desactivadas")
+
+
+def test_same_phone_compares_device_key_when_both_probes_report_it():
+    pinned = dataclasses.replace(probe(), device_key="key-a")
+    same = dataclasses.replace(probe(), device_key="key-a")
+    other = dataclasses.replace(probe(), device_key="key-b")
+    assert apply_page_module._same_phone(pinned, same) is True
+    assert apply_page_module._same_phone(pinned, other) is False
+
+
+def test_same_phone_without_a_device_key_keeps_the_old_checks():
+    keyed = dataclasses.replace(probe(), device_key="key-a")
+    assert apply_page_module._same_phone(probe(), probe()) is True
+    assert apply_page_module._same_phone(probe(), keyed) is True
+    assert apply_page_module._same_phone(keyed, probe()) is True
+    different_build = dataclasses.replace(probe(), build="OTHER")
+    assert apply_page_module._same_phone(probe(), different_build) is False
+    key_cannot_override = dataclasses.replace(keyed, build="OTHER")
+    assert apply_page_module._same_phone(keyed, key_cannot_override) is False

@@ -116,9 +116,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 
 该脚本会：
 
-1. 克隆固定版本的 CLI 标签（`v0.3.4`）；
+1. 克隆固定版本的 CLI 标签（`v0.6.0`）；
 2. 把 CLI 冻结为 onedir sidecar；
-3. 暂存 157 个机型配置；
+3. 暂存 176 个机型配置；
 4. 冻结 PySide6 应用；
 5. 对两个可执行文件做冒烟测试；
 6. 编译按用户安装的安装程序。

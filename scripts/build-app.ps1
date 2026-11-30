@@ -6,7 +6,7 @@
     1. scripts/build-cli-sidecar.ps1 stages resources/cli and resources/profiles.
     2. PyInstaller builds dist/CleanYourPhone from packaging/cleanyourphone-app.spec.
     3. Both executables are smoke-tested.
-    4. Inno Setup builds dist/CleanYourPhone-Setup-0.2.3.exe.
+    4. Inno Setup builds dist/CleanYourPhone-Setup-0.5.0.exe.
 
     Inno Setup 6 is required for the installer. If ISCC.exe is not installed the
     script fails with an explicit message after the app itself has been built;
@@ -14,6 +14,9 @@
 
 .PARAMETER Python
     Python executable used for the sidecar and app builds. Defaults to "python".
+
+.PARAMETER ExpectedSidecarVersion
+    The exact `--version` line the bundled sidecar must print.
 
 .PARAMETER SkipSidecar
     Reuse resources/ from a previous sidecar build. CI uses this to keep the
@@ -26,6 +29,8 @@
 [CmdletBinding()]
 param(
     [string]$Python = "python",
+    [string]$ExpectedSidecarVersion = "CleanYourPhone 0.6.0",
+    [int]$ExpectedProfiles = 176,
     [switch]$SkipSidecar,
     [switch]$SkipInstaller
 )
@@ -42,7 +47,8 @@ $AppDist = Join-Path $Dist "CleanYourPhone"
 $AppExe = Join-Path $AppDist "CleanYourPhone.exe"
 $SidecarExe = Join-Path $AppDist "resources\cli\cleanyourphone.exe"
 $DistProfiles = Join-Path $AppDist "resources\profiles"
-$SetupExe = Join-Path $Dist "CleanYourPhone-Setup-0.2.3.exe"
+$DistCatalog = Join-Path $AppDist "resources\catalog"
+$SetupExe = Join-Path $Dist "CleanYourPhone-Setup-0.5.0.exe"
 
 function Invoke-Native {
     param(
@@ -142,16 +148,20 @@ if (-not (Test-Path $AppExe)) {
 # 3. Smoke-test the shipped executables.
 # ---------------------------------------------------------------------------
 $previousProfiles = $env:CLEANYOURPHONE_PROFILES
+$previousCatalog = $env:CLEANYOURPHONE_CATALOG
 try {
     $env:CLEANYOURPHONE_PROFILES = $DistProfiles
+    if (Test-Path (Join-Path $DistCatalog "ads.json")) {
+        $env:CLEANYOURPHONE_CATALOG = $DistCatalog
+    }
 
     $sidecarVersion = (& $SidecarExe "--version" | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $sidecarVersion -ne "CleanYourPhone 0.3.4") {
-        throw "Sidecar smoke test failed: expected 'CleanYourPhone 0.3.4', got '$sidecarVersion' (exit $LASTEXITCODE)."
+    if ($LASTEXITCODE -ne 0 -or $sidecarVersion -ne $ExpectedSidecarVersion) {
+        throw "Sidecar smoke test failed: expected '$ExpectedSidecarVersion', got '$sidecarVersion' (exit $LASTEXITCODE)."
     }
 
     $sidecarValidation = (& $SidecarExe "validate" | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $sidecarValidation -notmatch 'OK: 157 profile\(s\) valid') {
+    if ($LASTEXITCODE -ne 0 -or $sidecarValidation -notmatch "OK: $ExpectedProfiles profile\(s\) valid") {
         throw "Sidecar validate smoke test failed (exit $LASTEXITCODE):`n$sidecarValidation"
     }
 }
@@ -161,6 +171,12 @@ finally {
     }
     else {
         $env:CLEANYOURPHONE_PROFILES = $previousProfiles
+    }
+    if ($null -eq $previousCatalog) {
+        Remove-Item Env:\CLEANYOURPHONE_CATALOG -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:CLEANYOURPHONE_CATALOG = $previousCatalog
     }
 }
 
@@ -174,8 +190,8 @@ $appProcess = Start-Process -FilePath $AppExe `
     -PassThru `
     -RedirectStandardOutput $appVersionFile
 $appVersion = (Get-Content -LiteralPath $appVersionFile -Raw).Trim()
-if ($appProcess.ExitCode -ne 0 -or $appVersion -ne "CleanYourPhone app 0.2.3") {
-    throw "App smoke test failed: expected 'CleanYourPhone app 0.2.3', got '$appVersion' (exit $($appProcess.ExitCode))."
+if ($appProcess.ExitCode -ne 0 -or $appVersion -ne "CleanYourPhone app 0.5.0") {
+    throw "App smoke test failed: expected 'CleanYourPhone app 0.5.0', got '$appVersion' (exit $($appProcess.ExitCode))."
 }
 
 Write-Host "Smoke tests passed: $sidecarVersion / $appVersion"

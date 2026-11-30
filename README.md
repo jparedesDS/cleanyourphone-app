@@ -68,13 +68,38 @@ can differ by region, carrier or update.
 
 ## What it does
 
-- **Wi-Fi or USB.** Pair Android 11+ over Wireless debugging, or use a data cable. The app finds the
-  phone, checks the build and keeps one transport for the session.
+- **Scan, type a code, or plug in.** The connect step offers a QR code first (Android 11+): open
+  Wireless debugging on the phone, choose "Pair device with QR code" and scan the QR shown in the
+  app window. If you cannot scan, type the six-digit pairing code instead. Or use a data cable; if
+  USB does not work, the app says in plain words why (debugging off, prompt not accepted, cable).
+  A Stop button cancels a pairing in progress. The app keeps one transport for the session.
 - **Exact profile check.** Shows model, Android version, build, battery, profile and whether the
   build is auto-applicable.
 - **Mandatory backup.** Package list, roles, settings and `getprop` before the first change.
 - **Review every package.** `DISABLE`, `ASK`, `BLOCKED` and `SKIP`, with why it is listed and what
   can break. Nothing is disabled without a reviewed selection.
+- **Review ads and spam on any supported phone (0.4.0).** No tested profile is needed. The app lists
+  ad and spam sources found on the phone, and for each brand it shows that brand's own ad-switch
+  guide with an **Open on the phone** button that jumps to the right settings screen. The
+  check page adds short brand hints (for example a second USB switch on some phones).
+- **Common apps, low risk (0.5.0).** On any supported phone a second choice, "Clean common apps
+  (low risk)", opens a checklist with each app's name, what it does and what stops working. Nothing
+  is pre-ticked, and the usual backup, test restart and Undo apply.
+- **Android 6 and 7 (0.5.0).** The app shows "Android 6–7: not yet tested on a real phone" and asks
+  you to tick one acknowledgement before it can change anything. Use a USB cable: the QR tab is
+  hidden below Android 11, because wireless debugging pairing needs Android 11.
+- **Android 5 (0.5.0).** Report only. The app says "Android 5: CleanYourPhone can only show a
+  report on this phone; it cannot turn apps off without root." and offers **View report**, which
+  reads the phone and changes nothing.
+- **Silence notifications.** On Android 13 and later the app turns off a chosen app's
+  notifications and can turn them back on. On Android 8 to 12 it shows "You do it on the phone"
+  steps instead.
+- **Something not working?** A guided search turns your changes back on by halves and asks you to
+  test, until it finds which one caused the problem. It can be resumed later.
+- **Save and load a selection.** Export your chosen packages to a file and load them on another
+  phone or after a reset.
+- **After a system update.** A banner appears at launch only if an update turned something back
+  on, and offers to back up and apply those changes again.
 - **Batches and verification.** Five packages per batch for a `device` profile; one per batch for a
   `documented` profile, with a phone check after each one.
 - **Undo the whole journal.** One action restores every change the app recorded for that phone,
@@ -154,9 +179,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 
 The script:
 
-1. clones the pinned CLI tag (`v0.3.4`);
+1. clones the pinned CLI tag (`v0.6.0`);
 2. freezes the CLI as an onedir sidecar;
-3. stages the 157 profiles;
+3. stages the 176 profiles;
 4. freezes the PySide6 app;
 5. smoke-tests both executables;
 6. compiles the per-user installer.

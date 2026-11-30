@@ -68,13 +68,41 @@ los paquetes pueden cambiar según región, operadora o actualización.
 
 ## Qué hace
 
-- **Wi-Fi o USB.** Empareja con Depuración inalámbrica en Android 11 o posterior, o usa un cable de
-  datos. La app encuentra el móvil, comprueba la build y mantiene un solo transporte para la sesión.
+- **Escanea, escribe un código o conecta el cable.** El paso de conexión ofrece primero un código QR
+  (Android 11 o posterior): abre Depuración inalámbrica en el móvil, elige "Vincular dispositivo con
+  código QR" y escanea el QR que aparece en la ventana de la app. Si no puedes escanear, escribe el
+  código de seis dígitos. O usa un cable de datos; si el USB no funciona, la app explica con palabras
+  sencillas el motivo (depuración desactivada, aviso sin aceptar, cable). El botón Detener cancela un
+  emparejamiento en curso. La app mantiene un solo transporte para la sesión.
 - **Comprobación exacta del perfil.** Enseña modelo, versión de Android, build, batería, perfil y si
   la build se puede aplicar automáticamente.
 - **Backup obligatorio.** Lista de paquetes, roles, ajustes y `getprop` antes del primer cambio.
 - **Revisa cada paquete.** `DISABLE`, `ASK`, `BLOCKED` y `SKIP`, con el motivo por el que está en la
   lista y qué se puede romper. Nada se desactiva sin una selección revisada.
+- **Revisar anuncios y spam en cualquier móvil compatible (0.4.0).** No hace falta un perfil
+  probado. La app lista las fuentes de anuncios y spam que encuentra en el móvil y, para cada marca,
+  enseña la guía propia de esa marca para desactivar los anuncios, con un botón **Abrir en el móvil**
+  que lleva a la pantalla de ajustes correcta. La página de comprobación añade pistas breves por
+  marca (por ejemplo, un segundo interruptor USB en algunos móviles).
+- **Apps comunes, riesgo bajo (0.5.0).** En cualquier móvil compatible hay una segunda opción,
+  «Limpiar apps comunes (riesgo bajo)», con una lista que indica el nombre de cada app, qué hace y
+  qué deja de funcionar. Nada viene marcado de antemano, y se aplican la copia de seguridad, el
+  reinicio de prueba y Deshacer de siempre.
+- **Android 6 y 7 (0.5.0).** La app muestra «Android 6–7: aún no probado en un móvil real» y te pide
+  marcar una confirmación antes de poder cambiar nada. Usa un cable USB: la pestaña QR se oculta por
+  debajo de Android 11, porque el emparejamiento por depuración inalámbrica necesita Android 11.
+- **Android 5 (0.5.0).** Solo informe. La app dice «Android 5: CleanYourPhone solo puede mostrar un
+  informe en este móvil; no puede desactivar apps sin root.» y ofrece **Ver informe**, que lee el
+  móvil y no cambia nada.
+- **Silenciar notificaciones.** En Android 13 o superior la app desactiva las notificaciones de la
+  app que elijas y puede volver a activarlas. En Android 8 a 12 muestra los pasos «Lo haces tú en el
+  móvil».
+- **¿Algo no funciona?** Una búsqueda guiada vuelve a activar los cambios por mitades y te pide
+  probar, hasta encontrar cuál causó el problema. Se puede retomar más tarde.
+- **Guardar y cargar una selección.** Guarda en un archivo los paquetes elegidos y cárgalos en otro
+  móvil o después de un reinicio de fábrica.
+- **Tras una actualización del sistema.** Al abrir la app aparece un aviso solo si una
+  actualización volvió a activar algo, y ofrece hacer una copia y volver a aplicar esos cambios.
 - **Lotes y verificación.** Cinco paquetes por lote para un perfil `device`; uno por lote para un
   perfil `documented`, con una comprobación del móvil después de cada uno.
 - **Deshaz todo el journal.** Una sola acción restaura cada cambio que la app registró para ese móvil,
@@ -157,9 +185,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 
 El script:
 
-1. clona el tag fijado de la CLI (`v0.3.4`);
+1. clona el tag fijado de la CLI (`v0.6.0`);
 2. congela la CLI como sidecar onedir;
-3. prepara los 157 perfiles;
+3. prepara los 176 perfiles;
 4. congela la app de PySide6;
 5. hace un smoke test de los dos ejecutables;
 6. compila el instalador por usuario.

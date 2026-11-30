@@ -7,8 +7,23 @@ from pathlib import Path
 
 import pytest
 
-from cleanyourphone_app.domain.apply import ApplyController, ApplyProgress, ApplyResult
-from cleanyourphone_app.domain.models import PlanData, PlanRow
+from cleanyourphone_app.domain.apply import (
+    ApplyController,
+    ApplyProgress,
+    ApplyResult,
+    CommonRound,
+    RESUMABLE_RESTART,
+    ads_batches,
+    phone_unlocked,
+)
+from cleanyourphone_app.domain.models import (
+    PlanData,
+    PlanRow,
+    ProbeData,
+    RebootResult,
+    RecheckData,
+    ReportJournal,
+)
 from cleanyourphone_app.services.cli import CliResult
 
 BACKUP = Path("C:/backup/20260101_120000")
@@ -731,3 +746,775 @@ def test_apply_result_is_frozen():
 
     with pytest.raises(FrozenInstanceError):
         result.completed = False  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# Ads path: disable and silence batches, no profile
+# ---------------------------------------------------------------------------
+
+
+class FakeAdsApplyCli(FakeApplyCli):
+    """Adds ``silence`` and the two read-backs: the journal and ``recheck``.
+
+    By default the journal records every package a successful ``silence``
+    call was given, like the real CLI when each permission was granted.
+    ``skip`` lists packages the CLI skips (permission already denied), and a
+    failed silence call is rolled back, so it records nothing.
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.silence_calls: list[tuple[str, ...]] = []
+        self.silence_results: list[int] = []
+        self.journal_silenced: set[str] = set()
+        self.skip: set[str] = set()
+        self.unsilenced: tuple[str, ...] = ()
+        self.report_error: Exception | None = None
+        self.recheck_error: Exception | None = None
+        self.identified = True
+        self.report_calls = 0
+        self.recheck_calls = 0
+
+    def disable(self, packages) -> CliResult:
+        result = super().disable(packages)
+        if result.returncode == 0:
+            self.list_disabled_result.update(result.args[1:])
+        return result
+
+    def silence(self, packages) -> CliResult:
+        batch = tuple(packages)
+        self.silence_calls.append(batch)
+        returncode = self.silence_results.pop(0) if self.silence_results else 0
+        if returncode == 0:
+            self.journal_silenced.update(p for p in batch if p not in self.skip)
+        result = CliResult(("silence", *batch), returncode, "", "")
+        self.calls.append(result)
+        return result
+
+    def report_json(self) -> ReportJournal:
+        self.report_calls += 1
+        if self.report_error is not None:
+            raise self.report_error
+        return ReportJournal(
+            identified=self.identified,
+            silenced=tuple(sorted(self.journal_silenced)),
+        )
+
+    def recheck(self) -> RecheckData:
+        self.recheck_calls += 1
+        if self.recheck_error is not None:
+            raise self.recheck_error
+        return RecheckData(unsilenced=self.unsilenced)
+
+
+def ads_changes(disable: int, silence: int) -> list[tuple[str, str]]:
+    return [(f"d{i}", "disable") for i in range(disable)] + [
+        (f"s{i}", "silence") for i in range(silence)
+    ]
+
+
+def test_ads_batches_split_by_action_and_size():
+    changes = [("s0", "silence"), *ads_changes(7, 0), ("s1", "silence")]
+    assert ads_batches(changes) == [
+        ("disable", ("d0", "d1", "d2", "d3", "d4")),
+        ("disable", ("d5", "d6")),
+        ("silence", ("s0", "s1")),
+    ]
+
+
+def test_ads_batches_never_accept_an_unknown_action():
+    with pytest.raises(ValueError):
+        ads_batches([("a", "disable"), ("b", "uninstall")])
+
+
+def test_run_ads_sends_disable_and_silence_in_batches_of_five_and_verifies_each():
+    cli = FakeAdsApplyCli()
+    controller = ApplyController(cli, backup=BACKUP)
+    progress: list[ApplyProgress] = []
+
+    result = controller.run_ads(ads_changes(6, 7), on_progress=progress.append)
+
+    assert result.completed is True
+    assert cli.disable_calls == [("d0", "d1", "d2", "d3", "d4"), ("d5",)]
+    assert cli.silence_calls == [("s0", "s1", "s2", "s3", "s4"), ("s5", "s6")]
+    assert all(len(batch) <= 5 for batch in cli.disable_calls + cli.silence_calls)
+    assert cli.verify_calls == 4
+    assert cli.plan_calls == []  # no profile on the ads path
+    assert cli.bench_snapshot_calls == []
+    assert [p.action for p in progress if p.phase == "done"] == [
+        "disable",
+        "disable",
+        "silence",
+        "silence",
+    ]
+    assert progress[-1].completed == tuple(p for p, _a in ads_changes(6, 7))
+    assert result.silenced == tuple(f"s{i}" for i in range(7))
+    # Once before the first batch (already silenced?), once to read back.
+    assert cli.report_calls == 2 and cli.recheck_calls == 2
+
+
+def test_run_ads_without_silence_rows_never_reads_the_journal():
+    cli = FakeAdsApplyCli()
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(3, 0))
+    assert result.completed is True
+    assert result.silenced == ()
+    assert cli.report_calls == 0 and cli.recheck_calls == 0
+
+
+def test_run_ads_skip_only_silence_counts_zero_silenced():
+    cli = FakeAdsApplyCli()
+    cli.skip = {"s0", "s1"}  # permission already denied: the CLI skips them
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(1, 2))
+
+    assert result.completed is True
+    assert result.silenced == ()
+    assert result.silence_unconfirmed == ()
+
+
+def test_run_ads_does_not_count_a_package_recheck_finds_granted_again():
+    cli = FakeAdsApplyCli()
+    cli.unsilenced = ("s1",)
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 3))
+    assert result.silenced == ("s0", "s2")
+
+
+def test_run_ads_never_counts_a_package_from_an_earlier_run_it_did_not_send():
+    cli = FakeAdsApplyCli()
+    cli.journal_silenced = {"old.app"}
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 1))
+    assert result.silenced == ("s0",)
+
+
+def test_run_ads_read_back_failure_reports_unconfirmed_never_silenced():
+    cli = FakeAdsApplyCli()
+    cli.report_error = RuntimeError("report failed")
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 2))
+    assert result.completed is True
+    assert result.silenced == ()
+    assert result.silence_unconfirmed == ("s0", "s1")
+
+    cli = FakeAdsApplyCli()
+    cli.recheck_error = RuntimeError("recheck failed")
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 1))
+    assert result.silence_unconfirmed == ("s0",)
+
+    cli = FakeAdsApplyCli()
+    cli.identified = False
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 1))
+    assert result.silence_unconfirmed == ("s0",)
+
+
+def test_run_ads_stops_on_the_first_failed_batch_and_rereads_the_phone():
+    cli = FakeAdsApplyCli()
+    cli.disable_results = [0, 1]
+    cli.list_disabled_result = {"other"}
+    controller = ApplyController(cli, backup=BACKUP)
+
+    result = controller.run_ads(ads_changes(7, 3))
+
+    assert result.completed is False
+    assert result.failed_batch == ("d5", "d6")
+    assert result.failed_action == "disable"
+    assert result.remaining_disabled == ("d0", "d1", "d2", "d3", "d4")
+    assert result.disabled_unknown is False
+    assert result.silenced == ()
+    assert result.rollback_verified is False
+    assert cli.silence_calls == []  # nothing after the failure
+    assert cli.report_calls == 1  # the pre-read only: no silence batch sent
+
+
+def test_run_ads_failed_silence_batch_reports_regranted_and_still_silenced():
+    cli = FakeAdsApplyCli()
+    cli.silence_results = [0, 1]
+    cli.list_disabled_result = set()
+    controller = ApplyController(cli, backup=BACKUP)
+
+    result = controller.run_ads(ads_changes(1, 7))
+
+    assert result.completed is False
+    assert result.failed_action == "silence"
+    assert result.failed_batch == ("s5", "s6")
+    assert result.remaining_disabled == ("d0",)
+    # The CLI rolled the failed batch back: those are on again.
+    assert result.regranted == ("s5", "s6")
+    assert result.silenced == ("s0", "s1", "s2", "s3", "s4")
+    assert result.silence_unconfirmed == ()
+    assert result.rollback_verified is False
+
+
+def test_run_ads_failed_silence_batch_with_a_clean_rollback_is_verified():
+    cli = FakeAdsApplyCli()
+    cli.silence_results = [1]
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 2))
+    assert result.regranted == ("s0", "s1")
+    assert result.silenced == ()
+    assert result.rollback_verified is True
+
+
+def test_run_ads_unreadable_disabled_list_after_a_failed_silence_batch():
+    cli = FakeAdsApplyCli()
+    cli.silence_results = [0, 1]
+    cli.list_disabled_error = RuntimeError("adb gone")
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(2, 7))
+
+    assert result.completed is False
+    assert result.disabled_unknown is True
+    assert result.remaining_disabled == ()
+    assert result.silenced == ("s0", "s1", "s2", "s3", "s4")
+    assert result.rollback_verified is False
+
+
+def test_run_ads_a_failed_verify_stops_before_the_next_batch():
+    cli = FakeAdsApplyCli()
+    cli.verify_queue = [[{"check": "Device", "status": "FAIL", "detail": "x"}]]
+    controller = ApplyController(cli, backup=BACKUP)
+
+    result = controller.run_ads(ads_changes(2, 2))
+
+    assert result.completed is False
+    assert result.failed_batch == ("d0", "d1")
+    assert cli.silence_calls == []
+
+
+def test_run_ads_stop_between_batches_sends_nothing_more():
+    cli = FakeAdsApplyCli()
+    controller = ApplyController(cli, backup=BACKUP)
+    calls = {"n": 0}
+
+    def should_stop() -> bool:
+        calls["n"] += 1
+        return calls["n"] > 1
+
+    result = controller.run_ads(ads_changes(5, 2), should_stop=should_stop)
+
+    assert result.completed is False
+    assert result.failed_batch is None
+    assert cli.disable_calls == [("d0", "d1", "d2", "d3", "d4")]
+    assert cli.silence_calls == []
+
+
+def test_run_ads_rejects_an_empty_or_unknown_selection_before_any_write():
+    cli = FakeAdsApplyCli()
+    controller = ApplyController(cli, backup=BACKUP)
+    with pytest.raises(ValueError):
+        controller.run_ads([])
+    with pytest.raises(ValueError):
+        controller.run_ads([("a", "hide")])
+    assert cli.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Final review: apps already off are never counted as changed by this run
+# ---------------------------------------------------------------------------
+
+
+def test_run_ads_reads_the_disabled_list_once_before_the_first_batch():
+    cli = FakeAdsApplyCli()
+    cli.list_disabled_result = {"d1", "unrelated"}
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(3, 0))
+
+    reads = [c for c in cli.calls if c.args[-2:] == ("--state", "disabled")]
+    assert len(reads) == 1
+    assert cli.calls[0].args[-2:] == ("--state", "disabled")  # before any write
+    assert cli.disable_calls == [("d0", "d2")]  # d1 was already off
+    assert result.completed is True
+    assert result.already_disabled == ("d1",)
+
+
+def test_run_ads_own_selection_on_the_same_phone_changes_and_counts_nothing():
+    cli = FakeAdsApplyCli()
+    cli.list_disabled_result = {"d0", "d1"}
+    cli.journal_silenced = {"s0"}
+    progress: list[ApplyProgress] = []
+    result = ApplyController(cli, backup=BACKUP).run_ads(
+        ads_changes(2, 1), on_progress=progress.append
+    )
+
+    assert cli.disable_calls == [] and cli.silence_calls == []
+    assert result.completed is True
+    assert result.already_disabled == ("d0", "d1")
+    assert result.already_silenced == ("s0",)
+    assert result.silenced == ()
+    assert progress == []  # no batch at all
+
+
+def test_run_ads_resilences_an_app_an_update_turned_back_on():
+    cli = FakeAdsApplyCli()
+    cli.journal_silenced = {"s0"}
+    cli.unsilenced = ("s0",)  # in the journal, but granted again
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 1))
+    assert cli.silence_calls == [("s0",)]
+    assert result.already_silenced == ()
+
+
+def test_run_ads_unreadable_disabled_list_before_the_run_sends_everything():
+    cli = FakeAdsApplyCli()
+    cli.list_disabled_error = RuntimeError("adb gone")
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(2, 0))
+    assert cli.disable_calls == [("d0", "d1")]
+    assert result.already_disabled == ()
+
+
+# ---------------------------------------------------------------------------
+# Wave B: the common round (first batch, test restart, then the rest)
+# ---------------------------------------------------------------------------
+
+
+class FakeCommonCli(FakeApplyCli):
+    """``disable`` really turns apps off; ``reboot_wait`` returns a status.
+
+    ``reenabled_at_restart`` lists apps the phone turns back on by itself at
+    the restart, so the true count can differ from what was sent.
+    """
+
+    def __init__(self, status: str = "ok", **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.status = status
+        self.reboot_calls = 0
+        self.reboot_error: Exception | None = None
+        self.reenabled_at_restart: set[str] = set()
+
+    def disable(self, packages) -> CliResult:
+        result = super().disable(packages)
+        if result.returncode == 0:
+            self.list_disabled_result.update(result.args[1:])
+        return result
+
+    def reboot_wait(self, timeout: int = 180) -> RebootResult:
+        self.reboot_calls += 1
+        self.calls.append(CliResult(("--json", "reboot", "--wait"), 0, "", ""))
+        if self.reboot_error is not None:
+            raise self.reboot_error
+        self.list_disabled_result -= self.reenabled_at_restart
+        return RebootResult(status=self.status, message=f"cli says {self.status}")
+
+
+def common_selection(count: int) -> tuple[str, ...]:
+    return tuple(f"com.common.p{index}" for index in range(1, count + 1))
+
+
+def test_restart_check_after_first_batch():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    progress: list[ApplyProgress] = []
+
+    result = round_.first(on_progress=progress.append)
+
+    # Only the first batch (at most five) is sent, verified, then the phone
+    # restarts once and the round waits for the person's answer.
+    assert cli.disable_calls == [common_selection(5)]
+    assert cli.reboot_calls == 1
+    names = [call.args[:2] for call in cli.calls]
+    assert names.index(("--json", "verify")) < names.index(("--json", "reboot"))
+    assert result.awaiting_restart_check is True
+    assert result.restart_status == "ok"
+    assert result.completed is False
+    assert result.disabled_now == common_selection(5)
+    assert round_.total_batches == 3
+    assert [p.phase for p in progress] == ["started", "done", "restarting"]
+    assert all(len(batch) <= 5 for batch in cli.disable_calls)
+
+
+def test_all_good_runs_the_rest():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+    progress: list[ApplyProgress] = []
+
+    result = round_.rest(on_progress=progress.append)
+
+    assert cli.disable_calls == [
+        common_selection(12)[0:5],
+        common_selection(12)[5:10],
+        common_selection(12)[10:12],
+    ]
+    # The test restart after batch 1, and one final restart after the rest.
+    assert cli.reboot_calls == 2
+    names = [call.args[:2] for call in cli.calls]
+    assert names[-1] != ("--json", "reboot")  # read back after the restart
+    assert result.completed is True
+    assert result.final_restart is True
+    assert result.restart_status == "ok"
+    assert result.disabled_now == common_selection(12)
+    assert [p.batch_index for p in progress if p.phase == "done"] == [2, 3]
+    assert [p.phase for p in progress][-1] == "restarting"
+    assert {p.total_batches for p in progress} == {3}
+
+
+def test_one_batch_round_has_only_the_test_restart():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(4))
+    round_.first()
+
+    result = round_.rest()
+
+    assert cli.reboot_calls == 1
+    assert result.completed is True
+    assert result.final_restart is False
+
+
+@pytest.mark.parametrize(
+    "status", ["timeout", "unauthorized", "wifi_dropped", "different_phone"]
+)
+def test_final_restart_failure_stops_with_the_reason(status):
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+    round_.first()
+    cli.status = status
+
+    result = round_.rest()
+
+    assert cli.reboot_calls == 2
+    assert len(cli.disable_calls) == 2
+    assert result.completed is False
+    assert result.final_restart is True
+    assert result.restart_status == status
+    assert result.disabled_unknown is True
+    assert round_.can_continue is False
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["timeout", "offline", "wifi_dropped", "unauthorized", "different_phone"],
+)
+def test_unreachable_restart_skips_the_read_back(status):
+    cli = FakeCommonCli(status=status)
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    names = [call.args[:2] for call in cli.calls]
+    after = names[names.index(("--json", "reboot")) + 1 :]
+    # No adb read on a phone that is gone (or is another phone).
+    assert after == []
+    assert result.disabled_unknown is True
+    assert result.disabled_now == ()
+
+
+def test_verify_failed_restart_still_reads_the_phone():
+    cli = FakeCommonCli(status="verify_failed")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.disabled_unknown is False
+    assert result.disabled_now == common_selection(5)
+
+
+def test_rest_needs_an_ok_restart_first():
+    cli = FakeCommonCli(status="timeout")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(7))
+    round_.first()
+    with pytest.raises(RuntimeError):
+        round_.rest()
+    assert len(cli.disable_calls) == 1
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["timeout", "unauthorized", "wifi_dropped", "different_phone", "verify_failed"],
+)
+def test_restart_failure_stops_the_round(status):
+    cli = FakeCommonCli(status=status)
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.awaiting_restart_check is False
+    assert result.completed is False
+    assert result.restart_status == status
+    assert result.restart_message == f"cli says {status}"
+    assert cli.disable_calls == [common_selection(5)]
+    assert round_.can_continue is False
+
+
+@pytest.mark.parametrize("status", ["wifi_dropped", "timeout"])
+def test_lost_test_restart_resumes_for_the_same_phone(status):
+    cli = FakeCommonCli(status=status)
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+    assert round_.can_resume is True
+    assert round_.can_continue is False
+
+    # The caller confirmed the same phone is attached again.
+    result = round_.resume()
+
+    assert result.awaiting_restart_check is True
+    assert result.restart_status == "ok"
+    assert result.disabled_unknown is False
+    assert result.disabled_now == common_selection(5)
+    assert round_.can_resume is False
+    assert round_.can_continue is True
+    assert cli.reboot_calls == 1
+
+    cli.status = "ok"
+    rest = round_.rest()
+    assert len(cli.disable_calls) == 3
+    assert rest.completed is True
+    assert rest.disabled_now == common_selection(12)
+
+
+@pytest.mark.parametrize("status", ["wifi_dropped", "timeout"])
+def test_lost_final_restart_resumes_as_complete(status):
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+    round_.first()
+    cli.status = status
+    stopped = round_.rest()
+    assert stopped.completed is False
+    assert round_.can_resume is True
+
+    result = round_.resume()
+
+    assert result.completed is True
+    assert result.final_restart is True
+    assert result.restart_status == "ok"
+    assert result.disabled_now == common_selection(8)
+    assert round_.can_continue is False
+    assert cli.reboot_calls == 2
+    with pytest.raises(RuntimeError):
+        round_.resume()
+
+
+@pytest.mark.parametrize(
+    "status", ["unauthorized", "offline", "different_phone", "verify_failed"]
+)
+def test_other_restart_stops_cannot_resume(status):
+    cli = FakeCommonCli(status=status)
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+    round_.first()
+    assert round_.can_resume is False
+    with pytest.raises(RuntimeError):
+        round_.resume()
+    assert len(cli.disable_calls) == 1
+
+
+def test_restart_that_raises_stops_the_round():
+    cli = FakeCommonCli()
+    cli.reboot_error = RuntimeError("sidecar died")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.restart_status == "unknown"
+    assert result.awaiting_restart_check is False
+    assert round_.can_resume is False
+    assert len(cli.disable_calls) == 1
+
+
+def test_changed_device_key_stops_the_round():
+    # The CLI compares adb.device_key before and after the restart and says
+    # ``different_phone``: nothing more may be sent to this phone.
+    cli = FakeCommonCli(status="different_phone")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(10))
+
+    result = round_.first()
+
+    assert result.restart_status == "different_phone"
+    assert result.awaiting_restart_check is False
+    assert cli.disable_calls == [common_selection(5)]
+    with pytest.raises(RuntimeError):
+        round_.rest()
+    assert cli.disable_calls == [common_selection(5)]
+
+
+def test_done_counts_true():
+    cli = FakeCommonCli()
+    # One app was already off before the round; one comes back on by itself
+    # at the restart. Neither counts as turned off by this round.
+    cli.list_disabled_result = {"com.common.p2"}
+    cli.reenabled_at_restart = {"com.common.p3"}
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(7))
+
+    first = round_.first()
+    assert first.already_disabled == ("com.common.p2",)
+    assert "com.common.p2" not in cli.disable_calls[0]
+    assert first.disabled_now == (
+        "com.common.p1",
+        "com.common.p4",
+        "com.common.p5",
+        "com.common.p6",
+    )
+
+    result = round_.rest()
+    assert cli.disable_calls[1] == ("com.common.p7",)
+    assert result.completed is True
+    assert result.disabled_now == (
+        "com.common.p1",
+        "com.common.p4",
+        "com.common.p5",
+        "com.common.p6",
+        "com.common.p7",
+    )
+
+
+def test_done_count_is_unknown_when_the_phone_cannot_be_read():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(3))
+    round_.first()
+    cli.list_disabled_error = RuntimeError("adb gone")
+
+    result = round_.rest()
+
+    assert result.disabled_now == ()
+    assert result.disabled_unknown is True
+
+
+def test_common_failed_first_batch_never_restarts():
+    cli = FakeCommonCli()
+    cli.disable_results = [1]
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(7))
+
+    result = round_.first()
+
+    assert cli.reboot_calls == 0
+    assert result.failed_batch == common_selection(5)
+    assert result.awaiting_restart_check is False
+    assert round_.can_continue is False
+
+
+def test_common_stop_between_batches_sends_nothing_more():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+
+    result = round_.rest(should_stop=lambda: True)
+
+    assert len(cli.disable_calls) == 1
+    assert result.completed is False
+    assert result.failed_batch is None
+    assert result.disabled_now == common_selection(5)
+
+
+class LockedCli(FakeCommonCli):
+    """The phone stays locked after a ``locked`` restart until ``locked`` is cleared."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.locked = False
+
+    def reboot_wait(self, timeout: int = 180) -> RebootResult:
+        result = super().reboot_wait(timeout)
+        self.locked = result.status == "locked"
+        return result
+
+    def verify(self) -> dict:
+        if self.locked:
+            return {"checks": [{"check": "SMS", "status": "WARN", "detail": "cannot read"}]}
+        return super().verify()
+
+
+def test_locked_status_is_known_and_resumable():
+    assert RebootResult.from_dict({"status": "locked", "message": "m"}).status == "locked"
+    assert "locked" in RESUMABLE_RESTART
+    cli = LockedCli(status="locked")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.restart_status == "locked"
+    assert result.restart_message == "cli says locked"
+    assert result.disabled_unknown is False  # a locked phone is still read over adb
+    assert result.disabled_now == common_selection(5)
+    assert cli.disable_calls == [common_selection(5)]
+    assert round_.can_resume is True and round_.can_continue is False
+
+
+def test_locked_test_restart_stays_stopped_until_unlocked():
+    cli = LockedCli(status="locked")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+
+    again = round_.resume()  # still locked: nothing continues
+
+    assert again.restart_status == "locked"
+    assert again.awaiting_restart_check is False
+    assert round_.can_resume is True and round_.can_continue is False
+    assert cli.reboot_calls == 1
+
+    cli.locked = False
+    result = round_.resume()
+
+    assert result.awaiting_restart_check is True
+    assert result.restart_status == "ok"
+    assert round_.can_resume is False and round_.can_continue is True
+    assert cli.reboot_calls == 1  # the restart is not repeated
+    cli.status = "ok"
+    assert round_.rest().completed is True
+
+
+def test_locked_final_restart_resumes_as_complete_once_unlocked():
+    cli = LockedCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+    round_.first()
+    cli.status = "locked"
+    stopped = round_.rest()
+    assert stopped.restart_status == "locked" and stopped.final_restart is True
+
+    still = round_.resume()
+    assert still.completed is False and still.final_restart is True
+    assert still.restart_status == "locked"
+
+    cli.locked = False
+    done = round_.resume()
+    assert done.completed is True and done.final_restart is True
+    assert done.restart_status == "ok"
+    assert cli.reboot_calls == 2
+
+
+def test_phone_unlocked_rule():
+    def sms(status):
+        return {"checks": [{"check": "SMS", "status": status, "detail": ""}]}
+
+    assert phone_unlocked(sms("PASS")) is True
+    assert phone_unlocked(sms("WARN")) is False
+    assert phone_unlocked({"checks": [{"check": "Emergency role", "status": "WARN"}]}) is True
+    assert phone_unlocked({"checks": [{"check": "Home", "status": "FAIL"}]}) is False
+    assert phone_unlocked({}) is False
+
+
+def test_locked_resume_follows_the_cli_unlocked_signal():
+    cli = LockedCli(status="locked")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+
+    cli.locked = False  # verify would pass; the signal wins
+    assert round_.resume(unlocked=False).restart_status == "locked"
+    assert round_.can_resume is True
+
+    cli.locked = True  # verify would warn; the signal wins
+    result = round_.resume(unlocked=True)
+    assert result.awaiting_restart_check is True
+    assert result.restart_status == "ok"
+
+
+def test_probe_unlocked_is_optional():
+    base = {
+        "brand": "b", "model": "m", "device": "d", "android": "11", "sdk": 30,
+        "build": "x", "fingerprint": "f", "is_tv": False, "battery": {},
+    }
+    assert ProbeData.from_dict(base).unlocked is None
+    assert ProbeData.from_dict({**base, "unlocked": None}).unlocked is None
+    assert ProbeData.from_dict({**base, "unlocked": True}).unlocked is True
+    assert ProbeData.from_dict({**base, "unlocked": False}).unlocked is False
+    with pytest.raises(ValueError):
+        ProbeData.from_dict({**base, "unlocked": "yes"})
+
+
+def test_disconnected_status_is_known_resumable_and_needs_the_unlocked_signal():
+    assert RebootResult.from_dict({"status": "disconnected", "message": "m"}).status == "disconnected"
+    assert "disconnected" in RESUMABLE_RESTART
+    cli = LockedCli(status="disconnected")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.restart_status == "disconnected"
+    assert round_.can_resume is True and round_.can_continue is False
+    again = round_.resume(unlocked=False)
+    assert again.restart_status == "disconnected"
+    assert round_.can_resume is True
+    done = round_.resume(unlocked=True)
+    assert done.awaiting_restart_check is True and done.restart_status == "ok"
+    assert round_.can_resume is False and round_.can_continue is True
+    assert cli.reboot_calls == 1

@@ -28,10 +28,42 @@ def _read_json(path: Path) -> object:
         raise ValueError(f"package catalog {path} is not valid JSON: {error}") from error
 
 
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _cli_entry(
+    row: object,
+) -> tuple[str, dict[str, str] | None, dict[str, str]] | None:
+    """One CLI catalog row -> (id, why/breaks Spanish or None, names)."""
+    if not isinstance(row, Mapping):
+        return None
+    package_id = _text(row.get("package"))
+    if not package_id:
+        return None
+
+    def pair(key: str) -> dict[str, str]:
+        value = row.get(key)
+        if not isinstance(value, Mapping):
+            return {}
+        return {lang: t for lang in ("en", "es") if (t := _text(value.get(lang)))}
+
+    what, breaks = pair("what").get("es"), pair("breaks").get("es")
+    entry = {"why": what, "breaks": breaks} if what and breaks else None
+    return package_id, entry, pair("name")
+
+
 class PackageCatalog:
     """Package id to Spanish ``why``/``breaks`` details."""
 
-    def __init__(self, entries: Mapping[str, Mapping[str, str]]) -> None:
+    def __init__(
+        self,
+        entries: Mapping[str, Mapping[str, str]],
+        names: Mapping[str, Mapping[str, str]] | None = None,
+    ) -> None:
+        self._names = MappingProxyType(
+            {pid: MappingProxyType(dict(n)) for pid, n in (names or {}).items()}
+        )
         normalized: dict[str, dict[str, str]] = {}
         for package_id, entry in entries.items():
             normalized[package_id] = {field: entry[field] for field in PACKAGE_FIELDS}
@@ -74,6 +106,47 @@ class PackageCatalog:
         """Load the bundled Spanish catalog, cached once per process."""
         return default_package_catalog()
 
+    @classmethod
+    def with_cli_catalog(
+        cls, base: PackageCatalog, directory: str | Path | None
+    ) -> PackageCatalog:
+        """Layer the CLI's ``packages.json`` and ``ads.json`` over *base*.
+
+        A catalog entry wins over the built-in one; a missing, unreadable or
+        invalid file (or entry) is skipped and the built-in entries stay.
+        """
+        if directory is None:
+            return base
+        entries = {pid: dict(entry) for pid, entry in base._entries.items()}
+        names: dict[str, dict[str, str]] = {
+            pid: dict(n) for pid, n in base._names.items()
+        }
+        for filename in ("packages.json", "ads.json"):
+            try:
+                payload = _read_json(Path(directory) / filename)
+            except (OSError, ValueError):
+                continue
+            rows = payload.get("entries") if isinstance(payload, Mapping) else None
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                parsed = _cli_entry(row)
+                if parsed is None:
+                    continue
+                package_id, entry, name = parsed
+                if entry is not None:
+                    entries[package_id] = entry
+                if name:
+                    names[package_id] = name
+        return cls(entries, names)
+
+    def name(self, package_id: str, language: str) -> str | None:
+        """The catalog's plain name for *package_id* in *language*, if any."""
+        entry = self._names.get(package_id)
+        if entry is None:
+            return None
+        return entry.get(language) or entry.get("en") or None
+
     def package_ids(self) -> tuple[str, ...]:
         """Return every package id in stable sorted order."""
         return tuple(sorted(self._entries))
@@ -98,10 +171,15 @@ class PackageCatalog:
         return isinstance(package_id, str) and package_id in self._entries
 
 
-@lru_cache(maxsize=1)
-def default_package_catalog() -> PackageCatalog:
-    """Return the bundled catalog, loaded at most once per process."""
-    return PackageCatalog.from_file(DEFAULT_CATALOG_PATH)
+@lru_cache(maxsize=4)
+def default_package_catalog(cli_catalog_dir: Path | None = None) -> PackageCatalog:
+    """Return the bundled catalog, loaded at most once per process.
+
+    With *cli_catalog_dir* (the CLI's bundled ``catalog`` folder) its entries
+    win over the built-in ones.
+    """
+    base = PackageCatalog.from_file(DEFAULT_CATALOG_PATH)
+    return PackageCatalog.with_cli_catalog(base, cli_catalog_dir)
 
 
 __all__ = [

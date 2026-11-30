@@ -68,10 +68,18 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="packages_es.json catalog to check",
     )
+    parser.add_argument(
+        "--cli-catalog",
+        type=Path,
+        default=None,
+        help="the CLI catalog folder (packages.json, ads.json); its entries count too",
+    )
     arguments = parser.parse_args(argv)
 
     try:
-        catalog = PackageCatalog.from_file(arguments.catalog)
+        catalog = PackageCatalog.with_cli_catalog(
+            PackageCatalog.from_file(arguments.catalog), arguments.cli_catalog
+        )
         required = device_package_ids(arguments.profiles)
     except (OSError, ValueError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)

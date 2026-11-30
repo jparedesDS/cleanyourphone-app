@@ -371,3 +371,77 @@ def test_package_row_fills_blank_english_from_the_spanish_catalog(qtbot, catalog
     assert "Bienestar digital" in row.why_label.text()
     assert "tiempo de pantalla" in row.breaks_label.text()
     assert row.english_note_label.isHidden() is True
+
+
+# ---------------------------------------------------------------------------
+# The CLI's bundled catalog (packages.json, ads.json)
+# ---------------------------------------------------------------------------
+
+
+def write_cli_catalog(directory: Path, package: str = "com.example.one") -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "packages.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "entries": [
+                    {
+                        "package": package,
+                        "name": {"en": "Cat name", "es": "Nombre del catálogo"},
+                        "what": {"en": "what", "es": "Detalle del catálogo"},
+                        "breaks": {"en": "b", "es": "Rompe del catálogo"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return directory
+
+
+def test_catalog_entry_wins_over_builtin(tmp_path, catalog):
+    package = catalog.package_ids()[0]
+    merged = PackageCatalog.with_cli_catalog(
+        catalog, write_cli_catalog(tmp_path / "catalog", package)
+    )
+
+    assert merged.lookup(package, "why", "en") == ("Detalle del catálogo", True)
+    assert merged.lookup(package, "breaks", "en") == ("Rompe del catálogo", True)
+    assert merged.name(package, "es") == "Nombre del catálogo"
+    assert len(merged) == len(catalog)
+    # untouched built-in entries stay
+    other = catalog.package_ids()[1]
+    assert merged.lookup(other, "why", "x") == catalog.lookup(other, "why", "x")
+
+
+def test_missing_catalog_falls_back(tmp_path, catalog):
+    for directory in (None, tmp_path / "nope"):
+        merged = PackageCatalog.with_cli_catalog(catalog, directory)
+        assert merged.package_ids() == catalog.package_ids()
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "packages.json").write_text("{not json", encoding="utf-8")
+    (broken / "ads.json").write_text('{"entries": [1, {"package": ""}]}', encoding="utf-8")
+    assert PackageCatalog.with_cli_catalog(catalog, broken).package_ids() == (
+        catalog.package_ids()
+    )
+
+
+def test_check_script_accepts_catalog_entry(tmp_path):
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    write_profile(profiles, "device-one", ("com.example.one", "com.example.two"))
+    catalog_path = write_catalog(tmp_path / "catalog.json", ("com.example.one",))
+    cli_dir = write_cli_catalog(tmp_path / "cli", "com.example.two")
+
+    without = run_coverage_script(profiles, catalog_path)
+    result = subprocess.run(
+        [
+            sys.executable, str(CHECK_SCRIPT), "--profiles", str(profiles),
+            "--catalog", str(catalog_path), "--cli-catalog", str(cli_dir),
+        ],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+
+    assert without.returncode == 1
+    assert result.returncode == 0, result.stderr

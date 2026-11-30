@@ -240,8 +240,10 @@ def test_backup_runs_off_the_ui_thread(qtbot, tmp_path):
             self.release = threading.Event()
 
         def backup(self) -> CliResult:
+            # Record the worker thread before the test looks at it.
+            self.thread_name = threading.current_thread().name
             self.started.set()
-            self.release.wait(2)
+            self.release.wait()  # released by the test, always (finally)
             return super().backup()
 
     root = tmp_path / "backup"
@@ -251,13 +253,15 @@ def test_backup_runs_off_the_ui_thread(qtbot, tmp_path):
     page = BackupPage(context, cli, root=root)
     qtbot.addWidget(page)
 
-    page.run()
-    qtbot.waitUntil(cli.started.is_set, timeout=3000)
+    try:
+        page.run()
+        qtbot.waitUntil(cli.started.is_set, timeout=3000)
 
-    assert page.busy is True
-    assert cli.thread_name != threading.current_thread().name
-
-    cli.release.set()
+        assert page.busy is True
+        assert cli.thread_name
+        assert cli.thread_name != threading.current_thread().name
+    finally:
+        cli.release.set()
     qtbot.waitUntil(lambda: page.next_page == "review", timeout=3000)
 
 

@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -103,3 +104,28 @@ def test_catalogs_are_non_empty_json_objects_of_text(language):
     for key, value in catalog.items():
         assert isinstance(key, str) and key
         assert isinstance(value, str) and value.strip()
+
+
+def test_every_connect_event_and_qr_key_exists_in_both_languages():
+    from cleanyourphone_app.domain.models import CONNECT_EVENTS
+
+    en = json.loads((CATALOG_DIR / "en.json").read_text(encoding="utf-8"))
+    es = json.loads((CATALOG_DIR / "es.json").read_text(encoding="utf-8"))
+    wanted = {f"connect.event.{code}" for code in CONNECT_EVENTS} | {
+        "connect.qr_title",
+        "connect.qr_steps",
+        "connect.qr_start",
+        "connect.qr_waiting",
+        "connect.code_title",
+    }
+    assert wanted <= en.keys()
+    assert wanted <= es.keys()
+
+
+def test_no_copy_says_recommended():
+    # A "Recommended" label would imply a list is safe for every phone.
+    pattern = re.compile(r"recommended|recomendad[oa]s?\b", re.IGNORECASE)
+    for name in ("en.json", "es.json"):
+        catalog = json.loads((CATALOG_DIR / name).read_text(encoding="utf-8"))
+        offenders = [key for key, value in catalog.items() if pattern.search(value)]
+        assert offenders == [], (name, offenders)
