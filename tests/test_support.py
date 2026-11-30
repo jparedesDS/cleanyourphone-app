@@ -4,7 +4,9 @@ from cleanyourphone_app.domain.models import ProbeData
 from cleanyourphone_app.domain.support import (
     SKILL_URL,
     WAVE_A_MIN_CLI,
+    WAVE_B_MIN_CLI,
     cli_supports_wave_a,
+    cli_supports_wave_b,
     decide_support,
     parse_cli_version,
 )
@@ -221,3 +223,52 @@ def test_old_sidecar_keeps_the_profile_paths():
 
 def test_new_sidecar_is_the_default():
     assert decide_support(probe(auto_apply_profiles=())).reason == "ads_only"
+
+
+@pytest.mark.parametrize(
+    ("text", "supported"),
+    [
+        ("CleanYourPhone 0.6.0", True),
+        ("CleanYourPhone 0.10.0", True),
+        ("CleanYourPhone 1.0.0", True),
+        ("CleanYourPhone 0.6", True),
+        ("CleanYourPhone 0.5.9", False),
+        ("CleanYourPhone 0.4.0", False),
+        ("garbage", False),
+        (None, False),
+    ],
+)
+def test_wave_b_version_gate_numeric(text, supported):
+    assert WAVE_B_MIN_CLI == (0, 6, 0)
+    assert cli_supports_wave_b(text) is supported
+
+
+def test_decide_support_sdk_24_untested_with_wave_b():
+    decision = decide_support(probe(sdk=24), wave_b=True)
+    assert decision.allowed is True and decision.untested_android is True
+    assert decision.reason == "supported"
+    edge = decide_support(probe(sdk=25, auto_apply_profiles=()), wave_b=True)
+    assert edge.allowed is True and edge.untested_android is True
+    assert edge.reason == "no_profile"
+    assert decide_support(probe(sdk=26), wave_b=True).untested_android is False
+
+
+def test_decide_support_sdk_22_read_only():
+    decision = decide_support(probe(sdk=22), wave_b=True)
+    assert decision.allowed is False and decision.reason == "android_read_only"
+    assert decide_support(probe(sdk=23), wave_b=True).allowed is True
+
+
+def test_decide_support_no_profile_with_wave_b():
+    decision = decide_support(probe(auto_apply_profiles=()), wave_b=True)
+    assert decision.allowed is True and decision.reason == "no_profile"
+
+
+def test_decide_support_old_sidecar_is_0_4_0():
+    # wave_b=False: Android 6-7 stays blocked, ads_only keeps its name.
+    assert decide_support(probe(sdk=24)).reason == "android_too_old"
+    assert decide_support(probe(sdk=24)).untested_android is False
+    assert decide_support(probe(sdk=22), wave_a=False).reason == "android_too_old"
+    assert decide_support(probe(auto_apply_profiles=())).reason == "ads_only"
+    old = decide_support(probe(auto_apply_profiles=()), wave_a=False)
+    assert old.reason == "no_device_profile" and old.link == SKILL_URL

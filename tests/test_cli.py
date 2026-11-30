@@ -1314,3 +1314,68 @@ def test_bisect_steps_get_five_minutes(monkeypatch):
     client.bisect("still-broken")
     client.bisect("status")
     assert seen == [300, 300]
+
+
+def test_common_parses_rows(client, fake_log):
+    data = client.common()
+    assert fake_log.last_args() == ["--json", "common"]
+    assert data.brand == "xiaomi" and data.sdk == 34 and data.tested_android is True
+    assert len(data.rows) == 2
+    row = data.rows[0]
+    assert row.package == "com.google.android.apps.youtube.music"
+    assert row.name == {"en": "YouTube Music", "es": "YouTube Music"}
+    assert row.risk == "low"
+    assert row.alternative["es"] == "Cualquier app de musica."
+    assert data.rows[1].alternative is None
+    client.common(include_all=True)
+    assert fake_log.last_args() == ["--json", "common", "--all"]
+
+
+def test_common_rejects_unknown_risk(base_env):
+    bad = json.dumps(
+        {
+            "brand": "x",
+            "sdk": 34,
+            "tested_android": True,
+            "rows": [
+                {
+                    "package": "a.b",
+                    "name": {"en": "A", "es": "A"},
+                    "what": {"en": "w", "es": "w"},
+                    "breaks": {"en": "b", "es": "b"},
+                    "risk": "yolo",
+                    "alternative": None,
+                }
+            ],
+        }
+    )
+    with pytest.raises(CliError):
+        make_client(base_env, FAKE_CLI_COMMON_JSON=bad).common()
+
+
+def test_common_exit_two_is_a_refusal_with_the_cli_message(base_env):
+    with pytest.raises(CliRefused) as info:
+        make_client(base_env, FAKE_CLI_COMMON_EXIT="2").common()
+    assert "Android 5" in info.value.detail
+
+
+def test_bisect_unsure_parses(base_env, fake_log):
+    unsure = json.dumps(
+        {
+            "state": "unsure",
+            "testing": [],
+            "remaining": 2,
+            "steps_left": 0,
+            "culprit": None,
+            "pending": None,
+            "together": [],
+            "dropped": {"kind": "disabled", "package": "a.b", "name": "Name"},
+        }
+    )
+    client = make_client(base_env, FAKE_CLI_BISECT_JSON=unsure)
+    state = client.bisect("status")
+    assert state.state == "unsure" and state.culprit is None
+    assert [d.package for d in state.dropped] == ["a.b"]
+    assert state.dropped[0].name == "Name"
+    client.bisect("restart")
+    assert fake_log.last_args() == ["--json", "bisect", "restart"]

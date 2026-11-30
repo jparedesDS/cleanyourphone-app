@@ -178,6 +178,30 @@ BISECT = {
     "together": [],
 }
 
+COMMON = {
+    "brand": "xiaomi",
+    "sdk": 34,
+    "tested_android": True,
+    "rows": [
+        {
+            "package": "com.google.android.apps.youtube.music",
+            "name": {"en": "YouTube Music", "es": "YouTube Music"},
+            "what": {"en": "Music player.", "es": "Reproductor de musica."},
+            "breaks": {"en": "Nothing else.", "es": "Nada mas."},
+            "risk": "low",
+            "alternative": {"en": "Any music app.", "es": "Cualquier app de musica."},
+        },
+        {
+            "package": "com.example.nothing",
+            "name": {"en": "Example", "es": "Ejemplo"},
+            "what": {"en": "Demo.", "es": "Demo."},
+            "breaks": {"en": "Nothing.", "es": "Nada."},
+            "risk": "low",
+            "alternative": None,
+        },
+    ],
+}
+
 RECHECK = {
     "reenabled": ["com.miui.msa.global"],
     "unsilenced": [],
@@ -441,6 +465,14 @@ def main(argv: list[str]) -> int:
             return _exit_code("ADS_OPEN")
         print(_json_text("ads", ADS))
         return _exit_code("ADS")
+
+    if command == "common":
+        code = _exit_code("COMMON")
+        if code == 2:
+            print("error: Android 5 and older can only be read", file=sys.stderr)
+            return code
+        print(_json_text("common", COMMON))
+        return code
 
     if command in ("silence", "unsilence"):
         print(f"{command}d " + ", ".join(rest))

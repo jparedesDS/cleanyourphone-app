@@ -545,7 +545,14 @@ class BisectCulprit:
         )
 
 
-BISECT_STATES = ("idle", "testing", "found", "not_caused", "aborted")
+BISECT_STATES = ("idle", "testing", "found", "not_caused", "aborted", "unsure")
+
+
+def _dropped(value: Any) -> tuple[BisectCulprit, ...]:
+    if value is None:
+        return ()
+    items = value if isinstance(value, (list, tuple)) else [value]
+    return tuple(BisectCulprit.from_dict(item) for item in items)
 
 
 @dataclass(frozen=True)
@@ -557,6 +564,9 @@ class BisectState:
     culprit: BisectCulprit | None = None
     pending: str | None = None
     together: tuple[BisectItem, ...] = ()
+    # Wave B "unsure": suspects that can no longer be changed. The CLI sends
+    # one object or null; a list is accepted too. Absent on an old sidecar.
+    dropped: tuple[BisectCulprit, ...] = ()
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> BisectState:
@@ -576,6 +586,7 @@ class BisectState:
                 BisectItem.from_dict(item, f"bisect together[{index}]")
                 for index, item in enumerate(_list(payload.get("together"), "bisect together"))
             ),
+            dropped=_dropped(payload.get("dropped")),
         )
 
 
@@ -730,5 +741,72 @@ class RebootResult:
             checks=tuple(
                 RebootCheck.from_dict(item, f"reboot checks[{index}]")
                 for index, item in enumerate(_list(payload.get("checks"), "reboot checks"))
+            ),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Wave B: common apps
+# ---------------------------------------------------------------------------
+
+COMMON_RISKS = ("low", "care", "expert")
+
+
+def _localized(payload: Mapping[str, Any], key: str, label: str) -> dict[str, str]:
+    """An {en, es} text dict; both languages must be non-empty strings."""
+    value = _mapping(payload.get(key), label)
+    out: dict[str, str] = {}
+    for lang in ("en", "es"):
+        text = value.get(lang)
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"{label}.{lang} must be a non-empty string")
+        out[lang] = text
+    return out
+
+
+@dataclass(frozen=True)
+class CommonRow:
+    package: str
+    name: dict
+    what: dict
+    breaks: dict
+    risk: str
+    alternative: dict | None = None
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> CommonRow:
+        payload = _mapping(payload, "common row")
+        alternative = payload.get("alternative")
+        return cls(
+            package=_text(payload, "package", "common row package", required=True),
+            name=_localized(payload, "name", "common row name"),
+            what=_localized(payload, "what", "common row what"),
+            breaks=_localized(payload, "breaks", "common row breaks"),
+            risk=_choice(payload, "risk", "common row risk", COMMON_RISKS),
+            alternative=None
+            if alternative is None
+            else _localized(payload, "alternative", "common row alternative"),
+        )
+
+
+@dataclass(frozen=True)
+class CommonData:
+    brand: str
+    sdk: int
+    tested_android: bool
+    rows: tuple[CommonRow, ...] = ()
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> CommonData:
+        payload = _mapping(payload, "common")
+        return cls(
+            brand=_text(payload, "brand", "common brand"),
+            sdk=_int(payload, "sdk", "common sdk"),
+            tested_android=_required_bool(
+                payload, "tested_android", "common tested_android"
+            ),
+            rows=tuple(
+                CommonRow.from_dict(item)
+                for item in _list(payload.get("rows"), "common rows")
             ),
         )

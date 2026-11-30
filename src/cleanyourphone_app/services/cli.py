@@ -20,6 +20,7 @@ from typing import IO, Any, Literal, TypeVar
 from cleanyourphone_app.domain.models import (
     AdsData,
     BisectState,
+    CommonData,
     ConnectEvent,
     ImportPlan,
     PlanData,
@@ -822,10 +823,10 @@ class CliClient:
 
     def bisect(
         self,
-        sub: Literal["start", "fixed", "still-broken", "status", "abort"],
+        sub: Literal["start", "fixed", "still-broken", "status", "abort", "restart"],
         last_session: bool = False,
     ) -> BisectState:
-        if sub not in ("start", "fixed", "still-broken", "status", "abort"):
+        if sub not in ("start", "fixed", "still-broken", "status", "abort", "restart"):
             raise ValueError("unknown bisect step")
         args = ["--json", "bisect", sub]
         if last_session:
@@ -844,6 +845,28 @@ class CliClient:
                 _refusal_detail(result.stderr),
             )
         return self._parse_json(argv, result, BisectState.from_dict)
+
+    def common(self, include_all: bool = False) -> CommonData:
+        """Common apps on this phone (read-only); texts come as {en, es}.
+
+        Exit 2 (roles unreadable, Android 5 and older) is a refusal whose
+        message the UI can show.
+        """
+        args = ["--json", "common"]
+        if include_all:
+            args.append("--all")
+        argv = tuple(args)
+        result = self.run(argv)
+        if result.returncode == 2:
+            raise CliRefused(
+                _message(argv, "exited with 2", result.stderr),
+                _refusal_detail(result.stderr),
+            )
+        if result.returncode != 0:
+            raise CliProtocolError(
+                _message(argv, f"exited with {result.returncode}", result.stderr)
+            )
+        return self._parse_json(argv, result, CommonData.from_dict)
 
     def recheck(self) -> RecheckData:
         return self._read_json(("--json", "recheck"), RecheckData.from_dict)
