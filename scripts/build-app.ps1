@@ -30,6 +30,7 @@
 param(
     [string]$Python = "python",
     [string]$ExpectedSidecarVersion = "CleanYourPhone 0.3.4",
+    [int]$ExpectedProfiles = 157,
     [switch]$SkipSidecar,
     [switch]$SkipInstaller
 )
@@ -160,7 +161,7 @@ try {
     }
 
     $sidecarValidation = (& $SidecarExe "validate" | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $sidecarValidation -notmatch 'OK: 157 profile\(s\) valid') {
+    if ($LASTEXITCODE -ne 0 -or $sidecarValidation -notmatch "OK: $ExpectedProfiles profile\(s\) valid") {
         throw "Sidecar validate smoke test failed (exit $LASTEXITCODE):`n$sidecarValidation"
     }
 }

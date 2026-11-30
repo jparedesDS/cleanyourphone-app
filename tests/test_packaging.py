@@ -197,6 +197,14 @@ def test_app_spec_bundles_the_ads_catalog_when_staged():
     assert 'prefix="resources/catalog"' in spec
 
 
+def test_app_build_validate_smoke_uses_the_expected_profiles_parameter():
+    script = read(APP_SCRIPT)
+    assert re.search(r"\[int\]\$ExpectedProfiles\s*=\s*157", script)
+    # The smoke check reads the parameter; the count is not hard-coded.
+    assert r"OK: $ExpectedProfiles profile\(s\) valid" in script
+    assert "OK: 157 profile" not in script
+
+
 def test_app_build_smoke_test_points_the_sidecar_at_the_bundled_catalog():
     script = read(APP_SCRIPT)
     assert "CLEANYOURPHONE_CATALOG" in script
