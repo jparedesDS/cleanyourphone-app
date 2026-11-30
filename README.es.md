@@ -8,7 +8,7 @@
   <b>App opcional para Windows</b> ·
   <a href="https://github.com/jparedesDS/cleanyourphone">Skill y CLI</a> ·
   <a href="https://cleanyourphone.org/">Web</a> ·
-  <a href="https://cleanyourphone.org/#feedback">Feedback</a>
+  <a href="https://github.com/jparedesDS/cleanyourphone/discussions">Feedback</a>
 </p>
 
 <p align="center">
@@ -42,7 +42,7 @@ camino sencillo para los móviles que puede verificar.
 [Descarga la Early MVP](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) ·
 [Skill y CLI](https://github.com/jparedesDS/cleanyourphone) ·
 [Guía de conexión](https://github.com/jparedesDS/cleanyourphone/blob/main/docs/CONNECT.md) ·
-[Feedback](https://cleanyourphone.org/#feedback)
+[Feedback](https://github.com/jparedesDS/cleanyourphone/discussions)
 
 ## Estado
 

@@ -8,7 +8,7 @@
   <b>선택 사항인 Windows 앱</b> ·
   <a href="https://github.com/jparedesDS/cleanyourphone">스킬과 CLI</a> ·
   <a href="https://cleanyourphone.org/">웹사이트</a> ·
-  <a href="https://cleanyourphone.org/#feedback">피드백</a>
+  <a href="https://github.com/jparedesDS/cleanyourphone/discussions">피드백</a>
 </p>
 
 <p align="center">
@@ -42,7 +42,7 @@
 [Early MVP 다운로드](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) ·
 [스킬과 CLI](https://github.com/jparedesDS/cleanyourphone) ·
 [연결 가이드](https://github.com/jparedesDS/cleanyourphone/blob/main/docs/CONNECT.md) ·
-[피드백](https://cleanyourphone.org/#feedback)
+[피드백](https://github.com/jparedesDS/cleanyourphone/discussions)
 
 ## 상태
 

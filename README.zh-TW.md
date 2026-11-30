@@ -8,7 +8,7 @@
   <b>選用的 Windows 應用程式</b> ·
   <a href="https://github.com/jparedesDS/cleanyourphone">Skill 與 CLI</a> ·
   <a href="https://cleanyourphone.org/">網站</a> ·
-  <a href="https://cleanyourphone.org/#feedback">意見回饋</a>
+  <a href="https://github.com/jparedesDS/cleanyourphone/discussions">意見回饋</a>
 </p>
 
 <p align="center">
@@ -41,7 +41,7 @@
 [下載 Early MVP](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) ·
 [Skill 與 CLI](https://github.com/jparedesDS/cleanyourphone) ·
 [連線指南](https://github.com/jparedesDS/cleanyourphone/blob/main/docs/CONNECT.md) ·
-[意見回饋](https://cleanyourphone.org/#feedback)
+[意見回饋](https://github.com/jparedesDS/cleanyourphone/discussions)
 
 ## 狀態
 

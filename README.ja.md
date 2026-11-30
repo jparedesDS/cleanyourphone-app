@@ -8,7 +8,7 @@
   <b>オプションの Windows アプリ</b> ·
   <a href="https://github.com/jparedesDS/cleanyourphone">Skill と CLI</a> ·
   <a href="https://cleanyourphone.org/">ウェブサイト</a> ·
-  <a href="https://cleanyourphone.org/#feedback">フィードバック</a>
+  <a href="https://github.com/jparedesDS/cleanyourphone/discussions">フィードバック</a>
 </p>
 
 <p align="center">
@@ -36,7 +36,7 @@
 
 **CleanYourPhone skill で使う、オプションの Windows アプリ。** プロンプトよりボタンが好きな人のための、ローカルで元に戻せるデブロートフローです。接続、確認、バックアップ、すべてのパッケージのレビュー、バッチ適用、検証、元に戻す。skill が主力プロダクトであり、このアプリは検証できるスマホのための簡単な道です。
 
-[Early MVP をダウンロード](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) · [Skill と CLI](https://github.com/jparedesDS/cleanyourphone) · [接続ガイド](https://github.com/jparedesDS/cleanyourphone/blob/main/docs/CONNECT.md) · [フィードバック](https://cleanyourphone.org/#feedback)
+[Early MVP をダウンロード](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) · [Skill と CLI](https://github.com/jparedesDS/cleanyourphone) · [接続ガイド](https://github.com/jparedesDS/cleanyourphone/blob/main/docs/CONNECT.md) · [フィードバック](https://github.com/jparedesDS/cleanyourphone/discussions)
 
 ## 状態
 
