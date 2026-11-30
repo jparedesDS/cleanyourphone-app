@@ -109,6 +109,7 @@ class DonePage(Page):
         self._call.succeeded.connect(self._worker_succeeded)
         self._call.failed.connect(self._worker_failed)
         self._call.finished.connect(self._worker_finished)
+        self._search_note: str | None = None
         self._file_mode = ""
         self._file_path = ""
         self._file_key: str | None = None
@@ -118,6 +119,7 @@ class DonePage(Page):
         self._file_call.finished.connect(self._file_finished)
         self._build_ui()
         self.retranslate()
+        context.write_lock.subscribe(self._update_actions)
 
     @property
     def busy(self) -> bool:
@@ -396,6 +398,18 @@ class DonePage(Page):
         )
         self.file_status_label.hide()
 
+        self.search_note_label = QLabel(self)
+        self.search_note_label.setObjectName("done_search_note")
+        self.search_note_label.setProperty("role", "warning")
+        self.search_note_label.setWordWrap(True)
+        self.search_note_label.hide()
+
+        self.wait_label = QLabel(self)
+        self.wait_label.setObjectName("done_wait_label")
+        self.wait_label.setProperty("role", "warning")
+        self.wait_label.setWordWrap(True)
+        self.wait_label.hide()
+
         more = QHBoxLayout()
         more.setContentsMargins(0, 0, 0, 0)
         more.setSpacing(10)
@@ -421,6 +435,8 @@ class DonePage(Page):
         layout.addWidget(self.backup_label)
         layout.addWidget(self.confirm_panel)
         layout.addWidget(self.fallback_panel)
+        layout.addWidget(self.search_note_label)
+        layout.addWidget(self.wait_label)
         layout.addLayout(actions)
         layout.addLayout(more)
         layout.addWidget(self.file_status_label)
@@ -433,6 +449,8 @@ class DonePage(Page):
             raise TypeError("summary must be an ApplySummary")
         self.summary = summary
         self.next_page = None
+        self._search_note = None
+        self.search_note_label.hide()
         self._undo_done = False
         self._undo_status_key = "done.undone"
         self._clear_error()
@@ -735,6 +753,9 @@ class DonePage(Page):
     def _start_preview(self) -> None:
         if self._busy:
             return
+        if self.phone_busy_elsewhere():
+            self._update_actions()
+            return
         if self.backup is None:
             self._show_error("done.undo_unavailable")
             return
@@ -746,6 +767,9 @@ class DonePage(Page):
 
     def _confirm_undo(self) -> None:
         if self._busy:
+            return
+        if self.phone_busy_elsewhere():
+            self._update_actions()
             return
         self.confirm_panel.hide()
         self._mode = "undo"
@@ -761,6 +785,9 @@ class DonePage(Page):
 
     def _start_fallback(self) -> None:
         if self._busy:
+            return
+        if self.phone_busy_elsewhere():
+            self._update_actions()
             return
         self._mode = "fallback"
         self.confirm_panel.hide()
@@ -836,6 +863,40 @@ class DonePage(Page):
     def _worker_finished(self) -> None:
         self._set_busy(False)
 
+    # ------------------------------------------------------ after a search
+
+    def after_search(self, outcome: str, name: str = "") -> None:
+        """Keep the summary true after the "Algo no funciona" wizard wrote.
+
+        ``restored``: the wizard's "Deshacer todo" put every change back, so
+        the page shows the undone state (no stale count, no undo button).
+        ``found``: one app stays on now; the page says which.
+        """
+        if outcome == "restored":
+            self._search_note = None
+            self.search_note_label.hide()
+            if self.summary is None:
+                return
+            self._undo_done = True
+            self._undo_status_key = "done.restored_by_search"
+            self.confirm_panel.hide()
+            self.fallback_panel.hide()
+            self._render_summary()
+            self._update_actions()
+        elif outcome == "found":
+            self._search_note = name
+            self._render_search_note()
+
+    def _render_search_note(self) -> None:
+        if not self._search_note:
+            self.search_note_label.hide()
+            return
+        self.search_note_label.setText(
+            self.tr("done.found_by_search", name=self._search_note)
+        )
+        self.search_note_label.setAccessibleName(self.search_note_label.text())
+        self.search_note_label.show()
+
     # --------------------------------------------------------- selection files
 
     def _export(self, checked: bool = False) -> None:
@@ -898,8 +959,9 @@ class DonePage(Page):
         self._set_file_busy(False)
 
     def _set_file_busy(self, busy: bool) -> None:
-        for button in (self.export_button, self.import_button, self.bisect_button):
+        for button in (self.export_button, self.import_button):
             button.setEnabled(not busy)
+        self.bisect_button.setEnabled(not busy and not self.phone_busy_elsewhere())
 
     def _set_file_status(self, key: str | None) -> None:
         self._file_key = key
@@ -935,9 +997,15 @@ class DonePage(Page):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        self.confirm_button.setEnabled(not busy)
+        # Undo, its preview and the backup fallback hold the phone-write lock.
+        if busy:
+            self.context.write_lock.acquire(self)
+        else:
+            self.context.write_lock.release(self)
+        elsewhere = self.phone_busy_elsewhere()
+        self.confirm_button.setEnabled(not busy and not elsewhere)
         self.cancel_button.setEnabled(not busy)
-        self.fallback_button.setEnabled(not busy)
+        self.fallback_button.setEnabled(not busy and not elsewhere)
         if busy:
             self._clear_error()
             self.status_label.hide()
@@ -951,8 +1019,15 @@ class DonePage(Page):
             and self.backup is not None
             and not self._undo_done
         )
+        elsewhere = self.phone_busy_elsewhere()
         self.undo_button.setVisible(available)
-        self.undo_button.setEnabled(available and not self._busy)
+        self.undo_button.setEnabled(available and not self._busy and not elsewhere)
+        self.confirm_button.setEnabled(not self._busy and not elsewhere)
+        self.fallback_button.setEnabled(not self._busy and not elsewhere)
+        self.bisect_button.setEnabled(not elsewhere and not self._file_call.active)
+        self.wait_label.setText(self.tr("common.wait_phone"))
+        self.wait_label.setAccessibleName(self.wait_label.text())
+        self.wait_label.setVisible(elsewhere)
 
     # ----------------------------------------------------------------- reset
 
@@ -962,9 +1037,12 @@ class DonePage(Page):
 
     def reset(self) -> None:
         self._call.shutdown(5000)
+        self.context.write_lock.release(self)
         self._file_call.shutdown(5000)
         self._set_file_status(None)
         self._set_file_busy(False)
+        self._search_note = None
+        self.search_note_label.hide()
         self._busy = False
         self._mode = ""
         self._undo_done = False
@@ -1006,6 +1084,7 @@ class DonePage(Page):
             button.setAccessibleName(button.text())
         if self._file_key is not None:
             self._set_file_status(self._file_key)
+        self._render_search_note()
         self.confirm_title_label.setText(self.tr("done.undo_title"))
         self.confirm_body_label.setText(self.tr("done.undo_body"))
         self.dry_run_caption.setText(self.tr("done.undo_dry_run"))

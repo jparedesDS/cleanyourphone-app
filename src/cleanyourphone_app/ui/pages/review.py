@@ -526,6 +526,7 @@ class ReviewPage(Page):
         if not isinstance(result, PlanData):
             self._show_error("review.plan_failed", retry=mode == "load")
             return
+        self.context.package_names.remember_why(result.rows)
         if not plan_allows_review(result):
             self._show_error("review.plan_changed", retry=mode == "load")
             if mode == "load":

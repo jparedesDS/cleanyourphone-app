@@ -77,10 +77,12 @@ class ImportRowWidget(QFrame):
         *,
         block: str | None,
         tr: Callable[..., str],
+        name: str | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.row = row
+        self.name = name
         self.block = block
         self._tr = tr
         self.setObjectName("PackageRow")
@@ -116,6 +118,16 @@ class ImportRowWidget(QFrame):
         heading.addWidget(self.action_label, 0)
         outer.addLayout(heading)
 
+        # The package id in small text under the name (hidden when unknown).
+        self.package_label = QLabel(self)
+        self.package_label.setObjectName("import_row_id")
+        self.package_label.setProperty("role", "package-id")
+        self.package_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.package_label.setVisible(bool(name))
+        outer.addWidget(self.package_label)
+
         self.why_label = QLabel(self)
         self.why_label.setObjectName("import_row_why")
         self.why_label.setProperty("role", "body")
@@ -143,7 +155,8 @@ class ImportRowWidget(QFrame):
 
     def retranslate(self) -> None:
         tr = self._tr
-        self.checkbox.setText(self.row.package)
+        self.checkbox.setText(self.name or self.row.package)
+        self.package_label.setText(self.row.package)
         if self.row.kind == "silenced":
             action = tr("ads_review.action_silence")
         elif self.row.kind == "disabled":
@@ -160,7 +173,8 @@ class ImportRowWidget(QFrame):
         why = self.row.why.strip()
         self.why_label.setText(tr("import_review.why", text=why) if why else "")
         self.why_label.setVisible(bool(why))
-        self.checkbox.setAccessibleName(f"{self.row.package}: {action}. {mark}")
+        label = f"{self.name} ({self.row.package})" if self.name else self.row.package
+        self.checkbox.setAccessibleName(f"{label}: {action}. {mark}")
         self.action_label.setAccessibleName(action)
         self.mark_label.setAccessibleName(mark)
         self.why_label.setAccessibleName(self.why_label.text())
@@ -276,10 +290,18 @@ class ImportReviewPage(Page):
         _clear_layout(self.rows_layout)
         probe = self.context.session.probe
         sdk = int(getattr(probe, "sdk", 0) or 0)
+        names = self.context.package_names
+        names.remember_why(plan.rows)
         for row in plan.rows:
             if row.package in self.row_widgets:
                 continue
-            widget = ImportRowWidget(row, block=row_block(row, sdk), tr=self.tr, parent=self)
+            widget = ImportRowWidget(
+                row,
+                block=row_block(row, sdk),
+                tr=self.tr,
+                name=names.name_for(row.package),
+                parent=self,
+            )
             widget.toggled.connect(lambda _package, _checked: self._update_state())
             self.rows_layout.addWidget(widget)
             self.row_widgets[row.package] = widget

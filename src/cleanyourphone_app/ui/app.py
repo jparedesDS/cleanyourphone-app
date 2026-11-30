@@ -6,7 +6,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,7 @@ from PySide6.QtCore import QLocale
 from PySide6.QtWidgets import QApplication
 
 from cleanyourphone_app.domain.models import ProbeData
+from cleanyourphone_app.domain.names import PackageNames
 from cleanyourphone_app.domain.session import SessionController
 from cleanyourphone_app.i18n.packages import PackageCatalog, default_package_catalog
 from cleanyourphone_app.i18n.translator import Translator
@@ -25,6 +26,7 @@ from cleanyourphone_app.services.adb import (
 )
 from cleanyourphone_app.services.adb_wifi import WifiConnector
 from cleanyourphone_app.services.cli import CliClient
+from cleanyourphone_app.ui.write_lock import PhoneWriteLock
 from cleanyourphone_app.services.downloads import PlatformToolsDownloader
 from cleanyourphone_app.services.logging import (
     LOGGER_NAME,
@@ -109,6 +111,9 @@ class AppContext:
     device_lister: DeviceLister = list_devices
     update_checker: Callable[[str], UpdateInfo | None] = check_for_update
     last_probe: ProbeData | None = None
+    # App names learnt this session, and the one-writer-at-a-time phone lock.
+    package_names: PackageNames = field(default_factory=PackageNames)
+    write_lock: PhoneWriteLock = field(default_factory=PhoneWriteLock)
 
     def __post_init__(self) -> None:
         if not self.adb_path:

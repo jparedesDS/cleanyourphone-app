@@ -561,6 +561,7 @@ class AdsReviewPage(Page):
             self._show_error("ads_review.load_failed")
             return
         self.ads = result
+        self.context.package_names.remember_ads(result)
         self._rebuild_rows()
         self._clear_error()
         self._update_selection_state()

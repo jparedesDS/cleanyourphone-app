@@ -91,6 +91,7 @@ class ApplyPage(Page):
         self.progress_ready.connect(self._on_progress)
         self._build_ui()
         self.retranslate()
+        context.write_lock.subscribe(self._update_actions)
 
     # ------------------------------------------------------------------ state
 
@@ -209,6 +210,12 @@ class ApplyPage(Page):
         self.undo_button.clicked.connect(self._undo_partial)
         self.undo_button.hide()
 
+        self.wait_label = QLabel(self)
+        self.wait_label.setObjectName("apply_wait_label")
+        self.wait_label.setProperty("role", "warning")
+        self.wait_label.setWordWrap(True)
+        self.wait_label.hide()
+
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(10)
@@ -229,6 +236,7 @@ class ApplyPage(Page):
         layout.addWidget(self.remaining_label)
         layout.addWidget(self.stopping_label)
         layout.addWidget(self.error_label)
+        layout.addWidget(self.wait_label)
         layout.addLayout(actions)
 
     # ---------------------------------------------------------------- actions
@@ -241,6 +249,9 @@ class ApplyPage(Page):
     def apply(self) -> None:
         """Start applying, exactly once, for the reviewed selection."""
         if self._busy or self._started or self._call.active:
+            return
+        if self.phone_busy_elsewhere():
+            self._update_actions()
             return
         session = self.context.session
         if not session.can_apply():
@@ -508,6 +519,11 @@ class ApplyPage(Page):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
+        # Every apply run holds the window's one phone-write lock.
+        if busy:
+            self.context.write_lock.acquire(self)
+        else:
+            self.context.write_lock.release(self)
         if busy:
             self._clear_error()
             self.remaining_label.hide()
@@ -531,7 +547,11 @@ class ApplyPage(Page):
             and not self._started
             and self.context.session.can_apply()
         )
-        self.apply_button.setEnabled(can_start)
+        elsewhere = self.phone_busy_elsewhere()
+        self.apply_button.setEnabled(can_start and not elsewhere)
+        self.wait_label.setText(self.tr("common.wait_phone"))
+        self.wait_label.setAccessibleName(self.wait_label.text())
+        self.wait_label.setVisible(elsewhere and not self._started)
         self.stop_button.setEnabled(self._busy and not self._stop_requested)
         self.empty_label.setVisible(
             not self._busy and not self._selected and not self._started
@@ -578,6 +598,7 @@ class ApplyPage(Page):
 
     def reset(self) -> None:
         self._call.shutdown(5000)
+        self.context.write_lock.release(self)
         self._busy = False
         self._started = False
         self._stop_requested = False

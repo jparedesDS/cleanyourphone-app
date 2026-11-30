@@ -10,7 +10,9 @@ worker and, when something needs attention, shows one banner at a time: a
 search for what broke left half-way (opens the wizard to resume it), apps
 CleanYourPhone turned off that are now protected (``enable`` each, after a
 confirmation) and apps the system turned back on (a backup, then
-``reapply``). ``reapply`` is never offered while a search is in progress.
+``reapply``). ``reapply`` is never offered while a search is in progress, and
+is dropped when a search starts. Banner writes take the same phone-write lock
+as every page (``context.write_lock``), so two writes never run at once.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from cleanyourphone_app.domain.apply import ApplySummary
-from cleanyourphone_app.domain.models import ImportPlan, RecheckData
+from cleanyourphone_app.domain.models import AdsData, ImportPlan, RecheckData
 from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.services.adb import AdbError, AdbInfo, DeviceEntry
 from cleanyourphone_app.services.logging import LOGGER_NAME
@@ -213,6 +215,7 @@ class MainWindow(QMainWindow):
         self._recheck_call.finished.connect(self._recheck_finished)
 
         self._build_ui()
+        self.context.write_lock.subscribe(self._render_recheck)
         self._register_default_pages()
         self._load_theme()
         self.retranslate()
@@ -443,6 +446,7 @@ class MainWindow(QMainWindow):
 
         self.bisect_page = BisectPage(self.context)
         self.bisect_page.closed.connect(self._leave_bisect)
+        self.bisect_page.search_started.connect(self._drop_reapply_offer)
         self.register_page("bisect", self.bisect_page)
         if self.ads_review_page is not None:
             self.ads_review_page.finished_manual.connect(self._present_done)
@@ -756,6 +760,12 @@ class MainWindow(QMainWindow):
 
     def _leave_bisect(self) -> None:
         """Return to the page that opened the search (Done, Check, ...)."""
+        page = self.bisect_page
+        if page is not None and page.outcome and self.done_page is not None:
+            # The wizard changed the phone: keep Done's summary true.
+            self.done_page.after_search(page.outcome, page.outcome_name)
+            page.outcome = None
+            page.outcome_name = ""
         target = self._bisect_return
         if target not in self._pages or target == "bisect":
             target = "done"
@@ -787,12 +797,29 @@ class MainWindow(QMainWindow):
         self._recheck_result = None
         self.recheck_banner.hide()
         cli = self.context.cli
-        # Resolved on the worker: any failure only means "no banner".
-        self._recheck_call.start(lambda: cli.recheck())
+        names = self.context.package_names
+        lang = "es" if self.context.translator.language == "es" else "en"
+        fetch = not names.ads_loaded
+
+        def call() -> tuple[AdsData | None, RecheckData]:
+            ads = None
+            if fetch:
+                try:  # read-only; only for app names in the banner
+                    ads = cli.ads(lang)
+                except Exception:  # noqa: BLE001 - names are optional
+                    ads = None
+            # Any failure here only means "no banner".
+            return ads, cli.recheck()
+
+        self._recheck_call.start(call)
 
     def _recheck_succeeded(self, result: object) -> None:
         mode = self._recheck_mode
         if mode == "read":
+            if isinstance(result, tuple) and len(result) == 2:
+                ads, result = result
+                if isinstance(ads, AdsData):
+                    self.context.package_names.remember_ads(ads)
             if not isinstance(result, RecheckData):
                 return
             queue: list[tuple[str, object]] = []
@@ -828,7 +855,15 @@ class MainWindow(QMainWindow):
         self._next_recheck()
 
     def _recheck_finished(self) -> None:
+        if self._recheck_mode != "read":
+            self.context.write_lock.release(self)
         self._render_recheck()
+
+    def _drop_reapply_offer(self) -> None:
+        """A search started: the CLI refuses reapply until it ends."""
+        self._recheck_queue = [item for item in self._recheck_queue if item[0] != "reapply"]
+        if self._recheck_item is not None and self._recheck_item[0] == "reapply":
+            self._next_recheck()
 
     def _next_recheck(self) -> None:
         self._recheck_item = self._recheck_queue.pop(0) if self._recheck_queue else None
@@ -853,6 +888,7 @@ class MainWindow(QMainWindow):
     def _render_recheck(self) -> None:
         tr = self.context.translator.tr
         busy = self._recheck_call.active and self._recheck_mode != "read"
+        elsewhere = self.context.write_lock.held_by_other(self)
         parts: list[str] = []
         if busy:
             parts.append(tr("recheck.working"))
@@ -863,6 +899,8 @@ class MainWindow(QMainWindow):
             text = self._recheck_item_text()
             if text:
                 parts.append(text)
+            if text and elsewhere:
+                parts.append(tr("common.wait_phone"))
         if not parts:
             self.recheck_banner.hide()
             return
@@ -878,7 +916,7 @@ class MainWindow(QMainWindow):
             self.recheck_button.setText(tr(action))
             self.recheck_button.setAccessibleName(self.recheck_button.text())
         self.recheck_button.setVisible(item is not None and not busy)
-        self.recheck_button.setEnabled(not busy)
+        self.recheck_button.setEnabled(not busy and not elsewhere)
         self.recheck_dismiss_button.setText(
             tr("recheck.later") if item is not None else tr("common.close")
         )
@@ -902,21 +940,30 @@ class MainWindow(QMainWindow):
             return
         tr = self.context.translator.tr
         kind, data = item
+        if self.context.write_lock.held_by_other(self):
+            # Another write is running (Backup, Apply, Undo, the wizard).
+            self.statusBar().showMessage(tr("common.wait_phone"), 6000)
+            self._render_recheck()
+            return
         if kind == "bisect":
             self._recheck_result = None
             self._next_recheck()
             self.show_page("bisect")
             return
-        if self._writes_in_flight():
-            self.statusBar().showMessage(tr("recheck.busy"), 6000)
-            return
         cli = self.context.cli
         if kind == "protected":
             rows = data if isinstance(data, tuple) else ()
-            lines = "\n".join(
-                f"• {row.package}" + (f" — {row.reason}" if row.reason else "")
-                for row in rows
-            )
+            names = self.context.package_names
+            english = self.context.translator.language == "en"
+
+            def line(row) -> str:
+                text = f"• {names.label(row.package)}"
+                # The CLI's reason is English: only the English copy shows it.
+                if english and row.reason:
+                    text += f" — {row.reason}"
+                return text
+
+            lines = "\n".join(line(row) for row in rows)
             answer = QMessageBox.question(
                 self,
                 tr("recheck.protected_title"),
@@ -955,10 +1002,14 @@ class MainWindow(QMainWindow):
         self._start_recheck_write("reapply", backup_then_reapply)
 
     def _start_recheck_write(self, mode: str, call) -> None:
+        if not self.context.write_lock.acquire(self):
+            self._render_recheck()
+            return
         self._recheck_mode = mode
         self._recheck_result = None
         if not self._recheck_call.start(call):
             self._recheck_mode = ""
+            self.context.write_lock.release(self)
         self._render_recheck()
 
     def _restart_after_block(self) -> None:
@@ -1067,6 +1118,7 @@ class MainWindow(QMainWindow):
             or (self.done_page is not None and self.done_page.close_blocked)
             or (self.bisect_page is not None and self.bisect_page.close_blocked)
             or (self._recheck_call.active and self._recheck_mode != "read")
+            or self.context.write_lock.busy
         )
 
     def retranslate(self) -> None:

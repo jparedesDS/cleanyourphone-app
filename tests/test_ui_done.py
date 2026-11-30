@@ -208,7 +208,7 @@ def test_import_rows_mark_installed_blocked_and_unsupported(qtbot):
     rows = page.row_widgets
 
     assert rows["com.ads.one"].checkbox.isEnabled() and rows["com.ads.one"].checked
-    assert rows["com.ads.one"].mark_label.text() == "Está en este teléfono"
+    assert rows["com.ads.one"].mark_label.text() == "Está en este móvil"
     assert rows["com.ads.two"].action_label.text() == "Silenciar"
 
     blocked = rows["com.android.updater"]
@@ -218,7 +218,7 @@ def test_import_rows_mark_installed_blocked_and_unsupported(qtbot):
     )
     gone = rows["com.gone"]
     assert gone.checkbox.isEnabled() is False
-    assert gone.mark_label.text() == "No está en este teléfono. Se deja como está."
+    assert gone.mark_label.text() == "No está en este móvil. Se deja como está."
     unsupported = rows["com.future"]
     assert unsupported.checkbox.isEnabled() is False
     assert unsupported.action_label.text() == "No disponible"
@@ -384,7 +384,10 @@ def test_protected_now_banner_enables_each_app_after_confirming(qtbot, monkeypat
     window.recheck_button.click()
     qtbot.waitUntil(lambda: "Listo" in window.recheck_label.text(), timeout=3000)
 
-    assert "com.android.updater — system updates" in asked[0]
+    # The CLI's English reason never shows in the Spanish confirm.
+    assert "• com.android.updater\n• com.x.finddevice" in asked[0]
+    assert "system updates" not in asked[0]
+    assert "Ahora el sistema las necesita" in asked[0]
     assert cli.enabled == ["com.android.updater", "com.x.finddevice"]
     assert window.recheck_label.text() == "Listo: se volvieron a activar."
 
@@ -427,3 +430,180 @@ def test_banner_english_copy(qtbot):
     assert window.recheck_label.text().startswith(
         "The system turned 2 apps you had turned off back on"
     )
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1: names, the phone-write lock, Done after the wizard
+# ---------------------------------------------------------------------------
+
+
+def test_import_rows_show_the_name_from_why_with_the_id_small(qtbot):
+    plan = ImportPlan.from_dict(
+        {"rows": [{"package": "com.mi.globalbrowser", "kind": "disabled",
+                   "why": "Mi Browser: news pushes", "installed": True, "blocked": None},
+                  {"package": "com.plain", "kind": "disabled", "why": "unused",
+                   "installed": True, "blocked": None}]}
+    )
+    page = ImportReviewPage(done_context(FakeDoneCli()))
+    qtbot.addWidget(page)
+    page.show_plan(plan)
+
+    named = page.row_widgets["com.mi.globalbrowser"]
+    assert named.checkbox.text() == "Mi Browser"
+    assert named.package_label.text() == "com.mi.globalbrowser"
+    assert named.package_label.isVisibleTo(named)
+    assert named.checkbox.accessibleName().startswith("Mi Browser (com.mi.globalbrowser)")
+    plain = page.row_widgets["com.plain"]
+    assert plain.checkbox.text() == "com.plain"
+    assert plain.package_label.isVisibleTo(plain) is False
+
+
+def test_protected_confirm_names_the_apps_read_from_ads(qtbot, monkeypatch):
+    cli = FakeDoneCli()  # its ads list names com.miui.msa.global "MSA"
+    cli.recheck_data = RecheckData.from_dict(
+        {"reenabled": [], "unsilenced": [],
+         "protected_now": [{"package": "com.miui.msa.global", "reason": "system"}],
+         "fingerprint_changed": False, "bisect_in_progress": False}
+    )
+    window = banner_window(qtbot, cli)
+    assert cli.ads_calls == ["es"]  # read-only, on the worker, for names
+    asked: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "question",
+        lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.No,
+    )
+    window.recheck_button.click()
+    assert "• MSA (com.miui.msa.global)" in asked[0]
+
+
+def test_banner_waits_while_apply_writes(qtbot):
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(reenabled=("com.a",))
+    window = banner_window(qtbot, cli)
+    assert window.recheck_button.isEnabled() is True
+
+    window.context.write_lock.acquire(window.apply_page)
+    assert window.recheck_button.isEnabled() is False
+    assert "Espera a que termine" in window.recheck_label.text()
+    window._recheck_action()
+    assert cli.calls == ["recheck"]  # no backup, no reapply
+
+    window.context.write_lock.release(window.apply_page)
+    assert window.recheck_button.isEnabled() is True
+    assert "Espera" not in window.recheck_label.text()
+
+
+def test_bisect_banner_action_waits_while_another_write_runs(qtbot):
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(bisect_in_progress=True)
+    window = banner_window(qtbot, cli)
+    window.context.write_lock.acquire(window.backup_page)
+    window._recheck_action()
+    assert window.current_page_name != "bisect"
+
+
+def test_apply_and_backup_wait_while_the_banner_writes(qtbot, tmp_path):
+    import threading
+
+    release = threading.Event()
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(reenabled=("com.a",))
+    original_backup = cli.backup
+
+    def slow_backup():
+        first = cli.calls.count("backup") == 0
+        result = original_backup()
+        if first:  # the banner's backup: hold the lock until released
+            release.wait(3)
+        return result
+
+    cli.backup = slow_backup
+    window = banner_window(qtbot, cli)
+    context = window.context
+    window.recheck_button.click()
+    assert context.write_lock.held_by(window)
+    qtbot.waitUntil(lambda: cli.calls.count("backup") == 1, timeout=3000)
+
+    # Apply cannot start while the banner writes.
+    ready = done_context(cli)
+    ready.write_lock = context.write_lock
+    session = ready.session
+    session.another_round()
+    session.set_ads_selection([("com.ads.one", "disable")])
+    session.backup_done(BACKUP)
+    apply = ApplyPage(ready, cli)
+    qtbot.addWidget(apply)
+    apply.show()
+    assert apply.apply_button.isEnabled() is False
+    assert apply.wait_label.isVisibleTo(apply)
+    apply.apply()
+    assert cli.disable_calls == []
+
+    # Backup waits too, then starts by itself once the lock is free.
+    backup_context = done_context(cli)
+    backup_context.write_lock = context.write_lock
+    backup_context.session.another_round()
+    backup = BackupPage(backup_context, cli, root=tmp_path)
+    qtbot.addWidget(backup)
+    backup.show()
+    assert backup.wait_label.isVisibleTo(backup)
+    assert cli.calls.count("backup") == 1  # only the banner's
+
+    with qtbot.waitSignal(window._recheck_call.finished, timeout=3000):
+        release.set()
+    qtbot.waitUntil(lambda: cli.calls.count("backup") == 2, timeout=3000)
+    assert cli.calls[:3] == ["recheck", "backup", "reapply"]
+    qtbot.waitUntil(lambda: not backup.busy, timeout=3000)
+    assert apply.apply_button.isEnabled() is True
+
+
+def test_done_undo_waits_while_another_write_runs(qtbot):
+    page = done_page(qtbot, FakeDoneCli())
+    assert page.undo_button.isEnabled() is True
+    other = object()
+    page.context.write_lock.acquire(other)
+    assert page.undo_button.isEnabled() is False
+    assert page.bisect_button.isEnabled() is False
+    assert page.wait_label.isVisibleTo(page)
+    page.context.write_lock.release(other)
+    assert page.undo_button.isEnabled() is True
+
+
+def test_done_summary_is_refreshed_after_the_wizard_restored_everything(qtbot):
+    cli = FakeDoneCli()
+    context = done_context(cli)
+    window = MainWindow(context)
+    qtbot.addWidget(window)
+    window._ensure_real_pages()
+    window.done_page.show_summary(
+        ApplySummary(result=ApplyResult(completed=True), applied=("com.old",),
+                     selected=("com.old",), path="ads")
+    )
+    window.show_page("done")
+    window.show_page("bisect")
+    window.bisect_page.outcome = "restored"
+    window.bisect_page.closed.emit()
+
+    done = window.done_page
+    assert window.current_page_name == "done"
+    assert done.status_label.text().startswith("Todo volvió a quedar como antes")
+    assert done.undo_button.isVisibleTo(done) is False
+    assert done.count_label.isVisibleTo(done) is False
+
+
+def test_done_says_which_app_the_wizard_left_on(qtbot):
+    page = done_page(qtbot, FakeDoneCli())
+    page.after_search("found", "Galería (com.a)")
+    assert page.search_note_label.text() == (
+        "«Algo no funciona» dejó activada Galería (com.a); "
+        "el resto de cambios sigue como estaba."
+    )
+
+
+def test_reapply_offer_is_dropped_when_a_search_starts(qtbot):
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(reenabled=("com.a",))
+    window = banner_window(qtbot, cli)
+    assert window.recheck_banner.isVisibleTo(window)
+    window.bisect_page.search_started.emit()
+    assert window.recheck_banner.isVisibleTo(window) is False

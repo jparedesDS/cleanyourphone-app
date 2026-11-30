@@ -33,6 +33,10 @@ class Page(QWidget):
     def retranslate(self) -> None:
         """Refresh every translated string; subclasses override this."""
 
+    def phone_busy_elsewhere(self) -> bool:
+        """Another page (or the window) is writing to the phone right now."""
+        return self.context.write_lock.held_by_other(self)
+
     def _go(self, page: str) -> None:
         self.next_page = page
         self.navigate.emit(page)

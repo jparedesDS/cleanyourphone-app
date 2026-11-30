@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QMessageBox
 
-from cleanyourphone_app.domain.models import BisectState
+from cleanyourphone_app.domain.models import AdsData, BisectState
 from cleanyourphone_app.i18n.translator import Translator
 from cleanyourphone_app.services.cli import CliError, CliRefused, CliResult
 from cleanyourphone_app.ui.app import AppContext
@@ -104,7 +104,7 @@ def test_search_start_still_broken_fixed_finds_the_app(qtbot):
     settle(qtbot, page)
     assert page.screen == "step"
     assert page.count_label.text() == "La búsqueda tomará hasta 3 pruebas."
-    assert page.list_label.text() == (
+    assert page.list_label.accessibleName() == (
         "• com.a: está activada otra vez\n"
         "• com.b.s: sus notificaciones están activas otra vez"
     )
@@ -157,7 +157,7 @@ def test_pending_step_resumes_by_sending_the_same_answer(qtbot):
     page = open_page(qtbot, cli)
 
     assert page.screen == "resume"
-    assert "La última prueba no terminó; vamos a repetirla" in page.body_label.text()
+    assert page.body_label.text() == "La última acción no terminó; vamos a repetirla."
     assert page.resume_button.text() == "Repetir la prueba"
     assert visible(page.abort_button)
     assert not visible(page.still_broken_button)
@@ -199,7 +199,7 @@ def test_not_caused_with_together_lists_the_apps(qtbot):
     assert page.body_label.text() == (
         "Funcionó al reactivar estas apps juntas, no una sola:"
     )
-    assert page.list_label.text() == "• com.a\n• com.b"
+    assert page.list_label.accessibleName() == "• com.a\n• com.b"
     assert "No parece causado" not in page.title_label.text()
 
 
@@ -296,7 +296,7 @@ def test_restore_is_not_run_when_the_person_says_no(qtbot, monkeypatch):
     page.fixed_button.click()
     settle(qtbot, page)
     assert page.screen == "error"
-    assert page.body_label.text().startswith("No se pudo hablar con el teléfono")
+    assert page.body_label.text().startswith("No se pudo hablar con el móvil")
     page.restore_button.click()
     assert "restore" not in cli.calls
 
@@ -330,3 +330,132 @@ def test_english_copy(qtbot):
     )
     assert page.still_broken_button.text() == "Yes, it still fails"
     assert page.fixed_button.text() == "No, it works now"
+
+
+# ---------------------------------------------------------------------------
+# Names, the phone-write lock and the error screen without a search
+# ---------------------------------------------------------------------------
+
+
+def ads_with_names() -> AdsData:
+    return AdsData.from_dict(
+        {"brand": "xiaomi", "sdk": 34, "silence_supported": True, "guides": [],
+         "rows": [
+             {"package": "com.a", "kind": "ads", "action": "disable",
+              "name": "Galería", "what": "", "breaks": ""},
+             {"package": "com.b", "kind": "spam", "action": "silence",
+              "name": "Mi Browser", "what": "", "breaks": ""},
+         ]}
+    )
+
+
+class NamedBisectCli(FakeBisectCli):
+    def __init__(self, script) -> None:
+        super().__init__(script)
+        self.ads_calls = 0
+
+    def ads(self, lang: str = "en") -> AdsData:
+        self.ads_calls += 1
+        return ads_with_names()
+
+
+def test_opening_the_wizard_reads_names_and_shows_them_with_the_id(qtbot):
+    cli = NamedBisectCli(
+        {
+            "status": [in_test("com.a", "com.zzz", steps_left=2), in_test("com.a", steps_left=2)],
+            "still-broken": [
+                state("not_caused", together=[{"kind": "disabled", "package": "com.a"},
+                                              {"kind": "silenced", "package": "com.b"}])
+            ],
+        }
+    )
+    page = open_page(qtbot, cli)
+
+    assert cli.ads_calls == 1
+    assert "Galería <small>(com.a)</small>" in page.list_label.text()
+    assert page.list_label.accessibleName() == (
+        "• Galería (com.a): está activada otra vez\n"
+        "• com.zzz: está activada otra vez"
+    )
+    page.still_broken_button.click()
+    settle(qtbot, page)
+    assert page.list_label.accessibleName() == (
+        "• Galería (com.a)\n• Mi Browser (com.b)"
+    )
+    # Names are read once per window, not on every visit.
+    page.hide()
+    page.show()
+    settle(qtbot, page)
+    assert cli.ads_calls == 1
+
+
+def test_found_uses_the_learnt_name_when_the_cli_gives_none(qtbot):
+    cli = NamedBisectCli(
+        {
+            "status": [in_test("com.a", steps_left=1)],
+            "fixed": [state("found", culprit={"kind": "disabled", "package": "com.a", "name": ""})],
+        }
+    )
+    page = open_page(qtbot, cli)
+    page.fixed_button.click()
+    settle(qtbot, page)
+    assert "Galería (com.a)" in page.body_label.text()
+    assert page.outcome == "found"
+    assert page.outcome_name == "Galería (com.a)"
+
+
+def test_answers_wait_while_another_page_writes(qtbot):
+    cli = FakeBisectCli(
+        {"status": [in_test("com.a", steps_left=2)], "fixed": [state("aborted")]}
+    )
+    page = open_page(qtbot, cli)
+    apply_page = object()
+    page.context.write_lock.acquire(apply_page)
+
+    assert page.fixed_button.isEnabled() is False
+    assert page.abort_button.isEnabled() is False
+    assert visible(page.wait_label)
+    assert page.wait_label.text() == (
+        "Espera a que termine lo que se está haciendo en el móvil."
+    )
+    page._send("fixed")
+    assert cli.calls == ["status"]
+
+    page.context.write_lock.release(apply_page)
+    assert page.fixed_button.isEnabled() is True
+    assert not visible(page.wait_label)
+
+
+def test_a_step_holds_the_lock_until_it_finishes(qtbot):
+    cli = FakeBisectCli(
+        {"status": [in_test("com.a", steps_left=2)], "fixed": [state("aborted")]}
+    )
+    page = open_page(qtbot, cli)
+    seen: list[bool] = []
+    original = cli.bisect
+
+    def bisect(sub, last_session=False):
+        seen.append(page.context.write_lock.held_by(page))
+        return original(sub, last_session)
+
+    cli.bisect = bisect
+    page.fixed_button.click()
+    settle(qtbot, page)
+    assert seen == [True]
+    assert page.context.write_lock.busy is False
+
+
+def test_error_without_a_search_offers_retry_first_and_a_way_back(qtbot):
+    cli = FakeBisectCli(
+        {"status": [IDLE], "start": [CliRefused("x", "there is nothing to check")]}
+    )
+    page = open_page(qtbot, cli)
+    page.start_button.click()
+    settle(qtbot, page)
+
+    assert page.screen == "error"
+    assert visible(page.retry_button)
+    assert not visible(page.abort_button)  # no search is known
+    assert visible(page.back_button)
+    ways = page.ways_layout
+    assert ways.indexOf(page.retry_button) < ways.indexOf(page.restore_button)
