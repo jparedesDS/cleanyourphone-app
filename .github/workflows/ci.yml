@@ -57,6 +57,7 @@ jobs:
         shell: pwsh
         run: |
           $env:CLEANYOURPHONE_PROFILES = "dist\CleanYourPhone\resources\profiles"
+          $env:CLEANYOURPHONE_CATALOG = "dist\CleanYourPhone\resources\catalog"
           $validation = dist\CleanYourPhone\resources\cli\cleanyourphone.exe validate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($validation -notmatch "OK: 176 profile\(s\) valid") {
