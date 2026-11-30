@@ -17,6 +17,7 @@ five, with the same verification, stop flag and failure report.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
@@ -488,8 +489,9 @@ class ApplyPage(Page):
     def _fill_packages(self) -> None:
         self.package_list.clear()
         actions = dict(self._changes)
+        names = self.context.package_names
         for package in self._selected:
-            text = package
+            text = names.label(package)
             action = actions.get(package)
             if action is not None:
                 key = (
@@ -497,7 +499,7 @@ class ApplyPage(Page):
                     if action == "silence"
                     else "ads_review.action_disable"
                 )
-                text = f"{package} \u2014 {self.tr(key)}"
+                text = f"{text} \u2014 {self.tr(key)}"
             item = QListWidgetItem(text, self.package_list)
             item.setToolTip(package)
         self.package_list.setVisible(bool(self._selected))
@@ -568,7 +570,12 @@ class ApplyPage(Page):
         self.error_label.show()
 
         self.remaining_label.setText(
-            remaining_text(self.tr, result, ads=self._ads_path)
+            remaining_text(
+                self.tr,
+                result,
+                ads=self._ads_path,
+                label=self.context.package_names.label,
+            )
         )
         self.remaining_label.show()
         self.undo_button.show()
@@ -662,38 +669,50 @@ class ApplyPage(Page):
         self.undo_button.setAccessibleName(self.undo_button.text())
 
 
-def remaining_text(tr, result: ApplyResult, *, ads: bool = False) -> str:
+def remaining_text(
+    tr,
+    result: ApplyResult,
+    *,
+    ads: bool = False,
+    label: Callable[[str], str] | None = None,
+) -> str:
     """What the phone still has changed after a failed or stopped run.
 
     Disabled packages come from re-reading the phone; when that read fails the
     disabled state is always reported as unknown. On the ads path, silenced
     packages come from the journal and ``recheck``: re-granted ones are said
     to be on again, the rest are still silenced (and part of Undo all). A
-    silence line is only "unknown" when those reads failed.
+    silence line is only "unknown" when those reads failed. ``label`` names
+    each package (``Name (package)``); without it the ids are shown.
     """
+    name = label if label is not None else str
+
+    def listed(packages) -> str:
+        return ", ".join(name(package) for package in packages)
+
     lines: list[str] = []
     if result.remaining_disabled:
         lines.append(
             tr(
                 "apply.remaining_disabled",
-                packages=", ".join(result.remaining_disabled),
+                packages=listed(result.remaining_disabled),
             )
         )
     if result.disabled_unknown:
         lines.append(tr("apply.disabled_unknown"))
     if result.regranted:
         lines.append(
-            tr("apply.silence_regranted", packages=", ".join(result.regranted))
+            tr("apply.silence_regranted", packages=listed(result.regranted))
         )
     if result.silenced and not result.completed:
         lines.append(
-            tr("apply.remaining_silenced", packages=", ".join(result.silenced))
+            tr("apply.remaining_silenced", packages=listed(result.silenced))
         )
     if result.silence_unconfirmed:
         lines.append(
             tr(
                 "apply.silence_unknown",
-                packages=", ".join(result.silence_unconfirmed),
+                packages=listed(result.silence_unconfirmed),
             )
         )
     if lines:

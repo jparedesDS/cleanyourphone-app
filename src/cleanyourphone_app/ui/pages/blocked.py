@@ -1,7 +1,8 @@
 """The stop screen for phones outside the tested CleanYourPhone scope.
 
-A phone without a profile is not blocked: it gets the ads path. An untested
-build points at the skill website. Safety blockers (managed
+A phone without a profile is not blocked: it gets the ads path. With a sidecar
+older than CLI 0.5.0 (no ads path) it is stopped as before and, like an
+untested build, points at the skill website. Safety blockers (managed
 phone, TV, multi-user phone or an Android version that is too old) point at the
 safety documentation instead: the skill follows the same rules and cannot
 bypass them.
@@ -26,6 +27,7 @@ SAFETY_DOCS_URL = (
 )
 
 REASON_KEYS: dict[str, str] = {
+    "no_device_profile": "blocked.no_profile",
     "untested_build": "blocked.untested_build",
     "managed": "blocked.managed",
     "managed_unknown": "blocked.managed_unknown",

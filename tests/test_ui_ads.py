@@ -116,6 +116,8 @@ class FakeAdsCli:
         self.disable_calls.append(batch)
         self.calls.append("disable")
         code = self.disable_results.pop(0) if self.disable_results else 0
+        if code == 0:  # the phone now has them off
+            self.list_disabled_result.update(batch)
         return CliResult(("disable", *batch), code, "", "")
 
     def silence(self, packages) -> CliResult:
@@ -459,7 +461,6 @@ def test_apply_stops_on_the_first_failed_batch_and_shows_what_remains(qtbot):
     ]
     cli = FakeAdsCli()
     cli.silence_results = [0, 1]
-    cli.list_disabled_result = {"com.ads.d0", "com.ads.d1", "com.ads.d2"}
     page = ApplyPage(ready_context(changes), cli)
     qtbot.addWidget(page)
     page.show()
@@ -468,7 +469,8 @@ def test_apply_stops_on_the_first_failed_batch_and_shows_what_remains(qtbot):
     wait_done(qtbot, page)
 
     assert len(cli.silence_calls) == 2
-    assert cli.list_disabled_calls == 1  # the phone is re-read after a failure
+    # Read once before the first batch, and again after the failure.
+    assert cli.list_disabled_calls == 2
     assert page.result.completed is False
     text = page.remaining_label.text()
     assert "com.ads.d0, com.ads.d1, com.ads.d2" in text

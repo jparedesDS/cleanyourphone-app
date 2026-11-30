@@ -226,6 +226,90 @@ def test_documented_phone_can_take_the_ads_path(qtbot, fake_cli, fake_context):
     assert fake_context.session.state is SessionState.BACKUP
 
 
+class VersionCli(FakeCli):
+    def __init__(self, version: str) -> None:
+        super().__init__()
+        self.version_text = version
+        self.version_calls = 0
+
+    def version(self) -> str:
+        self.version_calls += 1
+        return self.version_text
+
+
+def old_sidecar_context(version: str = "CleanYourPhone 0.4.0") -> AppContext:
+    cli = VersionCli(version)
+    context = AppContext.fake(translator=Translator("en"), cli=cli, cli_version=None)
+    context.session.attach(USB_DEVICE.serial, Transport.USB)
+    return context
+
+
+def test_old_sidecar_blocks_a_phone_without_profile_with_the_skill_link(
+    qtbot, fake_cli
+):
+    context = old_sidecar_context()
+    fake_cli.probe_result = probe(auto_apply_profiles=(), profiles=())
+    page = CheckPage(context, fake_cli)
+    qtbot.addWidget(page)
+
+    run_check(qtbot, page)
+
+    assert context.cli.version_calls == 1  # read before the decision
+    assert context.wave_a is False
+    assert page.blocked_reason == "no_device_profile"
+    assert page.blocked_link == SKILL_URL
+    assert page.next_page == "blocked"
+    assert page.ads_card.isHidden() is True
+    assert context.session.state is SessionState.BLOCKED
+
+
+def test_old_sidecar_keeps_the_profile_path_without_the_ads_choice(
+    qtbot, fake_cli
+):
+    context = old_sidecar_context("CleanYourPhone 0.3.4")
+    fake_cli.probe_result = probe(auto_apply_profiles=("pixel-8",))
+    page = CheckPage(context, fake_cli)
+    qtbot.addWidget(page)
+
+    run_check(qtbot, page)
+
+    assert page.ads_card.isHidden() is True
+    assert page.or_profile_label.isHidden() is False
+    assert page.profile_combo.currentData() == "pixel-8"
+    page.continue_button.click()
+    assert context.session.path == "profile"
+    assert page.next_page == "backup"
+
+
+def test_new_sidecar_version_is_read_once_and_offers_the_ads_path(qtbot, fake_cli):
+    context = old_sidecar_context("CleanYourPhone 0.10.0")
+    fake_cli.probe_result = probe(auto_apply_profiles=(), profiles=())
+    page = CheckPage(context, fake_cli)
+    qtbot.addWidget(page)
+
+    run_check(qtbot, page)
+    context.read_cli_version()
+
+    assert context.cli.version_calls == 1
+    assert context.wave_a is True
+    assert page.blocked_reason is None
+    assert page.ads_card.isHidden() is False
+
+
+def test_unreadable_sidecar_version_is_treated_as_old_and_retried(qtbot, fake_cli):
+    class BrokenVersionCli(VersionCli):
+        def version(self) -> str:
+            self.version_calls += 1
+            raise CliError("--version failed")
+
+    cli = BrokenVersionCli("")
+    context = AppContext.fake(translator=Translator("en"), cli=cli, cli_version=None)
+    assert context.read_cli_version() is None
+    assert context.wave_a is False
+    assert context.read_cli_version() is None
+    assert cli.version_calls == 2  # a failure is not cached
+
+
 @pytest.mark.parametrize(
     ("overrides", "reason"),
     [
@@ -411,9 +495,8 @@ def test_blocked_page_skill_button_opens_the_skill_site(
 
     assert page.reason == "untested_build"
     assert page.link == SKILL_URL
-    # A phone without a profile is never blocked any more: it gets the ads
-    # path, so the stop screen has no copy for it.
-    assert "no_device_profile" not in blocked_module.REASON_KEYS
+    # A phone without a profile is blocked only with a pre-0.5.0 sidecar.
+    assert blocked_module.REASON_KEYS["no_device_profile"] == "blocked.no_profile"
     assert page.skill_button.text() == fake_context.translator.tr("blocked.skill")
     assert page.skill_button.property("primary") is True
     assert page.skill_button.isVisibleTo(page) is True

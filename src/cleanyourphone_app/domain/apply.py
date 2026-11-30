@@ -47,6 +47,11 @@ class ApplyResult:
     regranted: tuple[str, ...] = ()
     silence_unconfirmed: tuple[str, ...] = ()
     disabled_unknown: bool = False
+    # Ads path only: selected packages the phone already had off before the
+    # run (read once before the first batch). They are never sent and never
+    # counted as changed by this run.
+    already_disabled: tuple[str, ...] = ()
+    already_silenced: tuple[str, ...] = ()
     failed_action: str | None = None
     rollback_verified: bool = False
     verify: dict = field(default_factory=dict)
@@ -381,7 +386,13 @@ class ApplyController:
         CLI, so a sent package is never counted as silenced by itself.
         """
         pairs = _ads_changes(changes)
-        batches = ads_batches(pairs, self._batch_size)
+        # Read the phone once before the first batch: an app that is already
+        # off (an imported selection on the same phone, say) needs no change
+        # and must never be counted as one this run made.
+        already_disabled, already_silenced = self._already_off(pairs)
+        skip = set(already_disabled) | set(already_silenced)
+        pairs = tuple(pair for pair in pairs if pair[0] not in skip)
+        batches = ads_batches(pairs, self._batch_size) if pairs else []
         disable_packages = tuple(p for p, action in pairs if action == "disable")
         total = len(batches)
         applied: list[str] = []
@@ -397,14 +408,18 @@ class ApplyController:
                     ),
                 )
                 disabled = self._read_disabled()
-                return self._ads_result(
-                    completed=False,
-                    attempted_silence=attempted_silence,
-                    failed_batch=None,
-                    failed_action=None,
-                    disabled=disabled,
-                    disable_packages=disable_packages,
-                    verify=last_verify or self._safe_verify(),
+                return replace(
+                    self._ads_result(
+                        completed=False,
+                        attempted_silence=attempted_silence,
+                        failed_batch=None,
+                        failed_action=None,
+                        disabled=disabled,
+                        disable_packages=disable_packages,
+                        verify=last_verify or self._safe_verify(),
+                    ),
+                    already_disabled=already_disabled,
+                    already_silenced=already_silenced,
                 )
 
             self._emit(
@@ -435,12 +450,16 @@ class ApplyController:
                 else:
                     failed = not _checks_pass(verify)
             if failed:
-                return self._ads_failure(
-                    disable_packages,
-                    batch,
-                    action,
-                    attempted_silence,
-                    verify=verify,
+                return replace(
+                    self._ads_failure(
+                        disable_packages,
+                        batch,
+                        action,
+                        attempted_silence,
+                        verify=verify,
+                    ),
+                    already_disabled=already_disabled,
+                    already_silenced=already_silenced,
                 )
 
             applied.extend(batch)
@@ -450,15 +469,52 @@ class ApplyController:
                 ApplyProgress(index, total, batch, tuple(applied), "done", action),
             )
 
-        return self._ads_result(
-            completed=True,
-            attempted_silence=attempted_silence,
-            failed_batch=None,
-            failed_action=None,
-            disabled=None,
-            disable_packages=(),
-            verify=last_verify or self._safe_verify(),
+        return replace(
+            self._ads_result(
+                completed=True,
+                attempted_silence=attempted_silence,
+                failed_batch=None,
+                failed_action=None,
+                disabled=None,
+                disable_packages=(),
+                verify=last_verify or self._safe_verify(),
+            ),
+            already_disabled=already_disabled,
+            already_silenced=already_silenced,
         )
+
+    def _already_off(
+        self, pairs: tuple[tuple[str, str], ...]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Return (already disabled, already silenced) among ``pairs``.
+
+        Disabled comes from ``list --state disabled``. Silenced means in the
+        journal and not granted again (``recheck``), the same truth the run
+        uses afterwards. When a read fails nothing is skipped: the CLI's own
+        guards then decide, and the read-back after the run stays honest.
+        """
+        disable = [p for p, action in pairs if action == "disable"]
+        silence = [p for p, action in pairs if action == "silence"]
+        already_disabled: tuple[str, ...] = ()
+        already_silenced: tuple[str, ...] = ()
+        if disable:
+            disabled = self._read_disabled()
+            if disabled is not None:
+                already_disabled = tuple(p for p in disable if p in disabled)
+        if silence:
+            try:
+                journal = self._cli.report_json()
+                if getattr(journal, "identified", False):
+                    journaled = set(journal.silenced)
+                    granted = set(self._cli.recheck().unsilenced)
+                    already_silenced = tuple(
+                        p for p in silence if p in journaled and p not in granted
+                    )
+            except Exception as error:  # noqa: BLE001 - unknown: skip nothing
+                logging.getLogger(LOGGER_NAME).warning(
+                    "ads pre-read of silenced apps failed: %s", type(error).__name__
+                )
+        return already_disabled, already_silenced
 
     def _ads_failure(
         self,

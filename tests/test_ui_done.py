@@ -50,6 +50,10 @@ class FakeDoneCli(FakeAdsCli):
         self.recheck_data = RecheckData()
         self.backup_code = 0
         self.reapply_code = 0
+        # What ``recheck`` finds after a successful reapply (None: unchanged).
+        self.recheck_after: RecheckData | None = RecheckData()
+        self.recheck_error: Exception | None = None
+        self.enable_codes: dict[str, int] = {}
         self.enabled: list[str] = []
 
     def export(self, path) -> CliResult:
@@ -66,6 +70,8 @@ class FakeDoneCli(FakeAdsCli):
 
     def recheck(self) -> RecheckData:
         self.calls.append("recheck")
+        if self.recheck_error is not None and "reapply" in self.calls:
+            raise self.recheck_error
         return self.recheck_data
 
     def backup(self) -> CliResult:
@@ -74,12 +80,15 @@ class FakeDoneCli(FakeAdsCli):
 
     def reapply(self) -> CliResult:
         self.calls.append("reapply")
+        if self.reapply_code == 0 and self.recheck_after is not None:
+            self.recheck_data = self.recheck_after
         return CliResult(("reapply", "--yes"), self.reapply_code, "", "")
 
     def enable(self, package: str) -> CliResult:
         self.calls.append("enable")
         self.enabled.append(package)
-        return CliResult(("enable", package), 0, "", "")
+        code = self.enable_codes.get(package, 0)
+        return CliResult(("enable", package), code, "", "")
 
     def bisect(self, sub: str, last_session: bool = False) -> BisectState:
         self.calls.append(f"bisect {sub}")
@@ -175,7 +184,8 @@ def test_load_selection_uses_the_open_dialog_and_emits_the_plan(qtbot, monkeypat
     )
     with qtbot.waitSignal(page.import_loaded, timeout=3000) as blocker:
         page.import_button.click()
-    assert blocker.args == [PLAN]
+    # The phone's disabled list is read with the plan (nothing off here).
+    assert blocker.args == [PLAN, frozenset()]
     assert cli.import_paths == ["C:/sel.json"]
     # import never applies anything.
     assert cli.disable_calls == [] and cli.silence_calls == []
@@ -337,14 +347,16 @@ def test_reenabled_apps_banner_backs_up_then_reapplies(qtbot):
     window = banner_window(qtbot, cli)
 
     assert window.recheck_banner.isVisibleTo(window)
-    assert window.recheck_label.text().startswith("El sistema volvió a activar 3 apps")
-    assert window.recheck_button.text() == "Hacer copia y volver a desactivarlas"
+    # Disabled and silenced apps are both "changes" in the copy.
+    assert window.recheck_label.text().startswith("Volvieron a activarse 3 cambios")
+    assert window.recheck_button.text() == "Hacer copia y volver a aplicarlos"
     assert window.recheck_button.accessibleName() == window.recheck_button.text()
 
     with qtbot.waitSignal(window._recheck_call.finished, timeout=3000):
         window.recheck_button.click()
-    assert cli.calls == ["recheck", "backup", "reapply"]
-    assert window.recheck_label.text() == "Listo: se volvieron a desactivar."
+    # "Listo" only after recheck confirms nothing is on again.
+    assert cli.calls == ["recheck", "backup", "reapply", "recheck"]
+    assert window.recheck_label.text() == "Listo: los cambios vuelven a estar aplicados."
     assert window.recheck_button.isVisibleTo(window) is False
 
 
@@ -353,7 +365,7 @@ def test_reapply_is_not_run_when_the_backup_fails(qtbot):
     cli.backup_code = 2
     cli.recheck_data = RecheckData(reenabled=("com.a",))
     window = banner_window(qtbot, cli)
-    assert window.recheck_label.text().startswith("El sistema volvió a activar 1 app ")
+    assert window.recheck_label.text().startswith("Volvió a activarse 1 cambio ")
     window.recheck_button.click()
     qtbot.waitUntil(lambda: "copia" in window.recheck_label.text(), timeout=3000)
     assert "reapply" not in cli.calls
@@ -428,8 +440,9 @@ def test_banner_english_copy(qtbot):
     cli.recheck_data = RecheckData(reenabled=("com.a", "com.b"))
     window = banner_window(qtbot, cli, "en")
     assert window.recheck_label.text().startswith(
-        "The system turned 2 apps you had turned off back on"
+        "2 changes you had made were turned back on"
     )
+    assert window.recheck_button.text() == "Back up and apply them again"
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +565,7 @@ def test_apply_and_backup_wait_while_the_banner_writes(qtbot, tmp_path):
     with qtbot.waitSignal(window._recheck_call.finished, timeout=3000):
         release.set()
     qtbot.waitUntil(lambda: cli.calls.count("backup") == 2, timeout=3000)
-    assert cli.calls[:3] == ["recheck", "backup", "reapply"]
+    assert cli.calls[:4] == ["recheck", "backup", "reapply", "recheck"]
     qtbot.waitUntil(lambda: not backup.busy, timeout=3000)
     assert apply.apply_button.isEnabled() is True
 
@@ -607,3 +620,289 @@ def test_reapply_offer_is_dropped_when_a_search_starts(qtbot):
     assert window.recheck_banner.isVisibleTo(window)
     window.bisect_page.search_started.emit()
     assert window.recheck_banner.isVisibleTo(window) is False
+
+
+# ---------------------------------------------------------------------------
+# Final review fix wave
+# ---------------------------------------------------------------------------
+
+
+def test_reapply_that_leaves_apps_on_names_them_and_never_says_listo(qtbot):
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(
+        reenabled=("com.a", "com.miui.msa.global"), unsilenced=("com.c",)
+    )
+    # reapply exits 0 but the phone still has two of them on.
+    cli.recheck_after = RecheckData(
+        reenabled=("com.miui.msa.global",), unsilenced=("com.c",)
+    )
+    window = banner_window(qtbot, cli)
+    with qtbot.waitSignal(window._recheck_call.finished, timeout=3000):
+        window.recheck_button.click()
+
+    assert cli.calls == ["recheck", "backup", "reapply", "recheck"]
+    text = window.recheck_label.text()
+    assert "Listo" not in text
+    assert text.startswith("2 siguen activadas: MSA (com.miui.msa.global), com.c.")
+
+
+def test_reapply_leaving_one_app_on_uses_the_singular(qtbot):
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(reenabled=("com.a",))
+    cli.recheck_after = RecheckData(reenabled=("com.a",))
+    window = banner_window(qtbot, cli, "en")
+    with qtbot.waitSignal(window._recheck_call.finished, timeout=3000):
+        window.recheck_button.click()
+    assert window.recheck_label.text().startswith("1 is still on: com.a.")
+
+
+def test_reapply_with_an_unreadable_recheck_is_not_listo(qtbot):
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(reenabled=("com.a",))
+    cli.recheck_error = RuntimeError("adb gone")
+    window = banner_window(qtbot, cli)
+    with qtbot.waitSignal(window._recheck_call.finished, timeout=3000):
+        window.recheck_button.click()
+    assert "Listo" not in window.recheck_label.text()
+    assert "no se pudo comprobar" in window.recheck_label.text()
+
+
+def test_enable_failed_names_the_apps(qtbot, monkeypatch):
+    cli = FakeDoneCli()
+    cli.enable_codes = {"com.miui.msa.global": 1}
+    cli.recheck_data = RecheckData.from_dict(
+        {"reenabled": [], "unsilenced": [],
+         "protected_now": [{"package": "com.miui.msa.global", "reason": "system"},
+                           {"package": "com.ok", "reason": "system"}],
+         "fingerprint_changed": False, "bisect_in_progress": False}
+    )
+    window = banner_window(qtbot, cli)
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+    with qtbot.waitSignal(window._recheck_call.finished, timeout=3000):
+        window.recheck_button.click()
+    assert window.recheck_label.text().startswith(
+        "No se pudieron activar todas: MSA (com.miui.msa.global)."
+    )
+
+
+def test_enable_worker_crash_has_no_empty_list(qtbot):
+    window = banner_window(qtbot, FakeDoneCli())
+    window._recheck_mode = "enable"
+    window._recheck_failed(RuntimeError("boom"))
+    text = window.recheck_label.text()
+    assert text == (
+        "No se pudieron activar todas. Vuelve a conectar el móvil para "
+        "intentarlo otra vez."
+    )
+    assert ": ." not in text
+
+
+def old_sidecar(context: AppContext) -> AppContext:
+    context.cli_version = "CleanYourPhone 0.4.0"
+    return context
+
+
+def test_old_sidecar_has_no_banner(qtbot):
+    cli = FakeDoneCli()
+    cli.recheck_data = RecheckData(reenabled=("com.a",))
+    context = old_sidecar(AppContext.fake(translator=Translator("es"), cli=cli))
+    window = MainWindow(context)
+    qtbot.addWidget(window)
+    window._ensure_real_pages()
+    window.check_page.identified.emit(probe())
+    assert window._recheck_call.active is False
+    assert cli.calls == []
+    assert window.recheck_banner.isVisibleTo(window) is False
+
+
+def test_old_sidecar_done_hides_guides_search_and_selection_files(qtbot):
+    cli = FakeDoneCli()
+    page = DonePage(old_sidecar(done_context(cli)), cli)
+    qtbot.addWidget(page)
+    page.show_summary(
+        ApplySummary(result=ApplyResult(completed=True), applied=("com.old",),
+                     selected=("com.old",))
+    )
+    page.show()
+    for button in (page.guides_button, page.bisect_button,
+                   page.export_button, page.import_button):
+        assert button.isVisibleTo(page) is False
+    # Undo works as before.
+    assert page.undo_button.isVisibleTo(page) is True
+
+
+def test_new_sidecar_done_shows_them(qtbot):
+    page = done_page(qtbot, FakeDoneCli())
+    page.show()
+    for button in (page.guides_button, page.bisect_button,
+                   page.export_button, page.import_button):
+        assert button.isVisibleTo(page) is True
+
+
+def test_done_disables_load_and_search_while_its_own_undo_runs(qtbot, monkeypatch):
+    import threading
+
+    release = threading.Event()
+
+    class SlowUndo:
+        def preview_undo(self):
+            release.wait()
+            return CliResult(("restore", "--dry-run"), 0, "WOULD ENABLE x", "")
+
+    cli = FakeDoneCli()
+    context = done_context(cli)
+    page = DonePage(context, cli, controller=SlowUndo())
+    qtbot.addWidget(page)
+    page.show_summary(
+        ApplySummary(result=ApplyResult(completed=True), applied=("com.old",),
+                     selected=("com.old",), path="ads")
+    )
+    opened: list[str] = []
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName",
+        lambda *a, **k: opened.append("dialog") or ("s.json", ""),
+    )
+    try:
+        page.undo_button.click()
+        assert page.busy is True
+        assert page.import_button.isEnabled() is False
+        assert page.bisect_button.isEnabled() is False
+        page._import()
+        page._open_bisect()
+        assert opened == [] and cli.import_paths == []
+        assert page.next_page is None
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: not page.busy, timeout=3000)
+    assert page.import_button.isEnabled() is True
+    assert page.bisect_button.isEnabled() is True
+
+
+def test_done_undo_after_an_import_round_uses_the_new_backup(qtbot):
+    from cleanyourphone_app.domain.apply import ApplyController
+
+    cli = FakeDoneCli()
+    context = done_context(cli)
+    page = DonePage(context, cli)
+    qtbot.addWidget(page)
+    page.show_summary(
+        ApplySummary(result=ApplyResult(completed=True), applied=("com.old",),
+                     selected=("com.old",), path="ads")
+    )
+    first = page._current_controller()
+    assert isinstance(first, ApplyController) and first.backup == BACKUP
+
+    # A loaded selection starts a new round with its own backup.
+    session = context.session
+    session.another_round()
+    page.start_round()
+    assert page._controller is None
+    session.set_ads_selection([("com.ads.one", "disable")])
+    new_backup = Path("C:/backup/20260303_090000")
+    session.backup_done(new_backup)
+    session.start_apply()
+    session.batch_done()
+    session.finish()
+    page.show_summary(
+        ApplySummary(result=ApplyResult(completed=True), applied=("com.ads.one",),
+                     selected=("com.ads.one",), path="ads")
+    )
+    second = page._current_controller()
+    assert second is not first
+    assert second.backup == new_backup
+
+
+def test_window_import_round_forgets_dones_controller(qtbot, monkeypatch):
+    cli = FakeDoneCli()
+    context = done_context(cli)
+    window = MainWindow(context)
+    qtbot.addWidget(window)
+    window._ensure_real_pages()
+    monkeypatch.setattr(window.backup_page, "run", lambda: None)
+    done = window.done_page
+    done.show_summary(
+        ApplySummary(result=ApplyResult(completed=True), applied=("com.old",),
+                     selected=("com.old",), path="ads")
+    )
+    stale = done._current_controller()
+    window.import_review_page.show_plan(PLAN)
+    window.import_review_page.apply_button.click()
+    assert done._controller is None
+    assert stale.backup == BACKUP
+
+
+def test_import_marks_apps_already_off_on_this_phone_as_not_tickable(qtbot, monkeypatch):
+    cli = FakeDoneCli()
+    cli.list_disabled_result = {"com.ads.one"}
+    context = done_context(cli)
+    window = MainWindow(context)
+    qtbot.addWidget(window)
+    window._ensure_real_pages()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: ("s.json", ""))
+    window.done_page.import_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "import_review", timeout=3000)
+
+    row = window.import_review_page.row_widgets["com.ads.one"]
+    assert row.checkbox.isEnabled() is False and row.checked is False
+    assert row.mark_label.text() == "Ya desactivada en este móvil. Se deja como está."
+    assert window.import_review_page.selected_changes() == (("com.ads.two", "silence"),)
+
+
+def test_import_with_an_unreadable_disabled_list_marks_nothing_off(qtbot):
+    page = ImportReviewPage(done_context(FakeDoneCli()))
+    qtbot.addWidget(page)
+    page.show_plan(PLAN, None)
+    assert page.row_widgets["com.ads.one"].checked is True
+
+
+def test_own_selection_on_the_same_phone_counts_zero(qtbot):
+    from test_ui_ads import ready_context, wait_done
+
+    cli = FakeDoneCli()
+    cli.list_disabled_result = {"com.ads.one"}
+    cli.journal_silenced = {"com.ads.two"}
+    context = ready_context([("com.ads.one", "disable"), ("com.ads.two", "silence")])
+    apply = ApplyPage(context, cli)
+    qtbot.addWidget(apply)
+    apply.show()
+    apply.apply()
+    wait_done(qtbot, apply)
+
+    assert cli.disable_calls == [] and cli.silence_calls == []
+    summary = apply.last_summary
+    assert summary.disabled == () and summary.silenced == ()
+    done = DonePage(context, cli)
+    qtbot.addWidget(done)
+    done.show_summary(summary)
+    assert done.count_label.text() == (
+        "Apps desactivadas: 0. Apps silenciadas: 0. "
+        "2 ya estaban así en este móvil: no hacía falta cambiarlas."
+    )
+
+
+def test_apply_list_and_done_remaining_show_app_names(qtbot):
+    from test_ui_ads import ready_context
+
+    cli = FakeDoneCli()
+    cli.disable_results = [1]
+    context = ready_context([("com.ads.d0", "disable"), ("com.ads.s0", "silence")])
+    context.package_names.remember("com.ads.d0", "Anuncios Cero")
+    cli.list_disabled_result = set()
+    apply = ApplyPage(context, cli)
+    qtbot.addWidget(apply)
+    apply.show()
+    texts = [apply.package_list.item(i).text() for i in range(apply.package_list.count())]
+    assert texts[0] == "Anuncios Cero (com.ads.d0) \u2014 Desactivar"
+    assert apply.package_list.item(0).toolTip() == "com.ads.d0"
+
+    # A failed run whose package stays off is named on Done too.
+    done = DonePage(context, cli)
+    qtbot.addWidget(done)
+    result = ApplyResult(completed=False, failed_batch=("com.ads.s0",),
+                         failed_action="silence",
+                         remaining_disabled=("com.ads.d0",))
+    done.show_summary(ApplySummary(result=result, applied=("com.ads.d0",),
+                                   selected=("com.ads.d0",), path="ads"))
+    assert "Anuncios Cero (com.ads.d0)" in done.remaining_label.text()

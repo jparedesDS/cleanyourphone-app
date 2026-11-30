@@ -85,8 +85,9 @@ def _dns_text(data: dict) -> str:
 class DonePage(Page):
     """Summary, confirmation and the explicit backup fallback."""
 
-    # A selection file was read; the window shows its rows for review.
-    import_loaded = Signal(object)
+    # A selection file was read; the window shows its rows for review. The
+    # second value is the phone's disabled list read with it (None: unread).
+    import_loaded = Signal(object, object)
 
     def __init__(
         self,
@@ -97,8 +98,12 @@ class DonePage(Page):
     ) -> None:
         super().__init__(context, parent)
         self._cli = cli if cli is not None else context.cli
+        # A controller injected by a test survives a new round; the default one
+        # is rebuilt per round so undo never uses an older round's backup.
+        self._injected_controller = controller
         self._controller = controller
         self._busy = False
+        self._file_busy = False
         self._mode = ""
         self._error_key: str | None = None
         self._undo_done = False
@@ -119,6 +124,7 @@ class DonePage(Page):
         self._file_call.finished.connect(self._file_finished)
         self._build_ui()
         self.retranslate()
+        self._update_actions()
         context.write_lock.subscribe(self._update_actions)
 
     @property
@@ -377,7 +383,7 @@ class DonePage(Page):
         self.bisect_button = QPushButton(self)
         self.bisect_button.setObjectName("done_bisect_button")
         self.bisect_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bisect_button.clicked.connect(lambda checked=False: self._go("bisect"))
+        self.bisect_button.clicked.connect(self._open_bisect)
 
         self.export_button = QPushButton(self)
         self.export_button.setObjectName("done_export_button")
@@ -449,6 +455,9 @@ class DonePage(Page):
             raise TypeError("summary must be an ApplySummary")
         self.summary = summary
         self.next_page = None
+        # A new summary is a new round: never undo with the last round's
+        # backup.
+        self._controller = self._injected_controller
         self._search_note = None
         self.search_note_label.hide()
         self._undo_done = False
@@ -495,13 +504,16 @@ class DonePage(Page):
                 if result.silence_unconfirmed
                 else "done.count_ads"
             )
-            self.count_label.setText(
-                self.tr(
-                    key,
-                    disabled=len(summary.disabled),
-                    silenced=len(summary.silenced),
-                )
+            text = self.tr(
+                key,
+                disabled=len(summary.disabled),
+                silenced=len(summary.silenced),
             )
+            # Apps the phone already had off were not changed by this run.
+            already = len(result.already_disabled) + len(result.already_silenced)
+            if already:
+                text += " " + self.tr("done.already_off", count=already)
+            self.count_label.setText(text)
         else:
             self.count_label.setText(
                 self.tr("done.count", count=len(summary.applied))
@@ -578,7 +590,11 @@ class DonePage(Page):
         self.remaining_caption.setText(self.tr("done.remaining_caption"))
         self.remaining_caption.show()
         ads = self.summary is not None and self.summary.path == "ads"
-        self.remaining_label.setText(remaining_text(self.tr, result, ads=ads))
+        self.remaining_label.setText(
+            remaining_text(
+                self.tr, result, ads=ads, label=self.context.package_names.label
+            )
+        )
         self.remaining_label.show()
 
     def _render_manual(self, summary: ApplySummary) -> None:
@@ -745,6 +761,12 @@ class DonePage(Page):
 
     # ------------------------------------------------------------------- undo
 
+    def start_round(self) -> None:
+        """A new round began (a loaded selection): forget the old controller."""
+        if self._busy or self._call.active:
+            return
+        self._controller = self._injected_controller
+
     def _current_controller(self):
         if self._controller is None:
             self._controller = ApplyController(self._cli, backup=self.backup)
@@ -899,8 +921,14 @@ class DonePage(Page):
 
     # --------------------------------------------------------- selection files
 
+    def _open_bisect(self, checked: bool = False) -> None:
+        if self._busy or self.phone_busy_elsewhere():
+            self._update_actions()
+            return
+        self._go("bisect")
+
     def _export(self, checked: bool = False) -> None:
-        if self._file_call.active:
+        if self._file_call.active or self._file_busy:
             return
         path, _filter = QFileDialog.getSaveFileName(
             self,
@@ -914,7 +942,8 @@ class DonePage(Page):
         self._start_file("export", path, lambda: cli.export(path))
 
     def _import(self, checked: bool = False) -> None:
-        if self._file_call.active:
+        # Never start a new round while this page's undo is running.
+        if self._file_call.active or self._file_busy or self._busy:
             return
         path, _filter = QFileDialog.getOpenFileName(
             self,
@@ -925,7 +954,19 @@ class DonePage(Page):
         if not path:
             return
         cli = self._cli
-        self._start_file("import", path, lambda: cli.import_plan(path))
+
+        def call() -> tuple[ImportPlan, frozenset[str] | None]:
+            plan = cli.import_plan(path)
+            try:  # read-only: which rows are already off on this phone
+                disabled: frozenset[str] | None = frozenset(cli.list_disabled())
+            except Exception as error:  # noqa: BLE001 - unknown, mark nothing
+                logging.getLogger(LOGGER_NAME).warning(
+                    "disabled list for import failed: %s", type(error).__name__
+                )
+                disabled = None
+            return plan, disabled
+
+        self._start_file("import", path, call)
 
     def _start_file(self, mode: str, path: str, call) -> None:
         self._file_mode = mode
@@ -941,9 +982,13 @@ class DonePage(Page):
                 "done.export_saved" if _result_ok(result) else "done.export_failed"
             )
             return
-        if isinstance(result, ImportPlan):
+        if (
+            isinstance(result, tuple)
+            and len(result) == 2
+            and isinstance(result[0], ImportPlan)
+        ):
             self._set_file_status(None)
-            self.import_loaded.emit(result)
+            self.import_loaded.emit(result[0], result[1])
             return
         self._set_file_status("done.import_failed")
 
@@ -959,9 +1004,8 @@ class DonePage(Page):
         self._set_file_busy(False)
 
     def _set_file_busy(self, busy: bool) -> None:
-        for button in (self.export_button, self.import_button):
-            button.setEnabled(not busy)
-        self.bisect_button.setEnabled(not busy and not self.phone_busy_elsewhere())
+        self._file_busy = busy
+        self._update_actions()
 
     def _set_file_status(self, key: str | None) -> None:
         self._file_key = key
@@ -1024,7 +1068,23 @@ class DonePage(Page):
         self.undo_button.setEnabled(available and not self._busy and not elsewhere)
         self.confirm_button.setEnabled(not self._busy and not elsewhere)
         self.fallback_button.setEnabled(not self._busy and not elsewhere)
-        self.bisect_button.setEnabled(not elsewhere and not self._file_call.active)
+        # Guides, the search and selection files need CLI 0.5.0 or newer.
+        wave_a = self.context.wave_a
+        for button in (
+            self.guides_button,
+            self.bisect_button,
+            self.export_button,
+            self.import_button,
+        ):
+            button.setVisible(wave_a)
+        file_busy = self._file_busy or self._file_call.active
+        # While this page's own undo, preview or fallback runs, neither the
+        # search nor a new round from a loaded selection may start.
+        self.bisect_button.setEnabled(
+            not elsewhere and not file_busy and not self._busy
+        )
+        self.export_button.setEnabled(not file_busy)
+        self.import_button.setEnabled(not file_busy and not self._busy)
         self.wait_label.setText(self.tr("common.wait_phone"))
         self.wait_label.setAccessibleName(self.wait_label.text())
         self.wait_label.setVisible(elsewhere)
@@ -1047,7 +1107,7 @@ class DonePage(Page):
         self._mode = ""
         self._undo_done = False
         self._undo_status_key = "done.undone"
-        self._controller = None
+        self._controller = self._injected_controller
         self.summary = None
         self.next_page = None
         self._clear_error()

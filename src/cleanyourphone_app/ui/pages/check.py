@@ -9,7 +9,8 @@ with ``connected`` and then ``checked`` so Backup can never start from a
 half-recorded session.
 
 Every allowed phone is offered the ads path ("only ads and spam") as the
-recommended, primary choice. A phone with a device or documented profile also
+recommended, primary choice, when the sidecar is CLI 0.5.0 or newer (with an
+older one the page behaves as before wave A: profile phones only). A phone with a device or documented profile also
 sees the profile review as a second choice; nothing auto-advances, so the
 person always picks the path.
 """
@@ -256,7 +257,16 @@ class CheckPage(Page):
         self._has_run = True
         self._probe = None
         self._set_busy(True)
-        if not self._call.start(self._cli.probe):
+        cli = self._cli
+        context = self.context
+
+        def call() -> ProbeData:
+            # The support decision depends on the sidecar version; it is read
+            # once (at startup, or here if that read has not finished).
+            context.read_cli_version()
+            return cli.probe()
+
+        if not self._call.start(call):
             self._set_busy(False)
         self._fetch_hints()
 
@@ -355,13 +365,17 @@ class CheckPage(Page):
         self.context.last_probe = result
         self._show_probe_details(result)
         self._render_hints()
-        decision = decide_support(result)
+        # An older sidecar has no ads path: no ads choice, and a phone without
+        # a profile gets the old stop screen with the skill link.
+        wave_a = self.context.wave_a
+        decision = decide_support(result, wave_a=wave_a)
         if not decision.allowed:
             self._block(decision)
             return
 
         self.identified.emit(result)
-        self._show_ads_choice()
+        if wave_a:
+            self._show_ads_choice()
         if decision.reason == "ads_only":
             return
 

@@ -770,6 +770,12 @@ class FakeAdsApplyCli(FakeApplyCli):
         self.report_calls = 0
         self.recheck_calls = 0
 
+    def disable(self, packages) -> CliResult:
+        result = super().disable(packages)
+        if result.returncode == 0:
+            self.list_disabled_result.update(result.args[1:])
+        return result
+
     def silence(self, packages) -> CliResult:
         batch = tuple(packages)
         self.silence_calls.append(batch)
@@ -838,7 +844,8 @@ def test_run_ads_sends_disable_and_silence_in_batches_of_five_and_verifies_each(
     ]
     assert progress[-1].completed == tuple(p for p, _a in ads_changes(6, 7))
     assert result.silenced == tuple(f"s{i}" for i in range(7))
-    assert cli.report_calls == 1 and cli.recheck_calls == 1
+    # Once before the first batch (already silenced?), once to read back.
+    assert cli.report_calls == 2 and cli.recheck_calls == 2
 
 
 def test_run_ads_without_silence_rows_never_reads_the_journal():
@@ -895,7 +902,7 @@ def test_run_ads_read_back_failure_reports_unconfirmed_never_silenced():
 def test_run_ads_stops_on_the_first_failed_batch_and_rereads_the_phone():
     cli = FakeAdsApplyCli()
     cli.disable_results = [0, 1]
-    cli.list_disabled_result = {"d0", "d1", "d2", "d3", "d4", "other"}
+    cli.list_disabled_result = {"other"}
     controller = ApplyController(cli, backup=BACKUP)
 
     result = controller.run_ads(ads_changes(7, 3))
@@ -908,13 +915,13 @@ def test_run_ads_stops_on_the_first_failed_batch_and_rereads_the_phone():
     assert result.silenced == ()
     assert result.rollback_verified is False
     assert cli.silence_calls == []  # nothing after the failure
-    assert cli.report_calls == 0  # no silence batch was sent
+    assert cli.report_calls == 1  # the pre-read only: no silence batch sent
 
 
 def test_run_ads_failed_silence_batch_reports_regranted_and_still_silenced():
     cli = FakeAdsApplyCli()
     cli.silence_results = [0, 1]
-    cli.list_disabled_result = {"d0"}
+    cli.list_disabled_result = set()
     controller = ApplyController(cli, backup=BACKUP)
 
     result = controller.run_ads(ads_changes(1, 7))
@@ -989,3 +996,55 @@ def test_run_ads_rejects_an_empty_or_unknown_selection_before_any_write():
     with pytest.raises(ValueError):
         controller.run_ads([("a", "hide")])
     assert cli.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Final review: apps already off are never counted as changed by this run
+# ---------------------------------------------------------------------------
+
+
+def test_run_ads_reads_the_disabled_list_once_before_the_first_batch():
+    cli = FakeAdsApplyCli()
+    cli.list_disabled_result = {"d1", "unrelated"}
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(3, 0))
+
+    reads = [c for c in cli.calls if c.args[-2:] == ("--state", "disabled")]
+    assert len(reads) == 1
+    assert cli.calls[0].args[-2:] == ("--state", "disabled")  # before any write
+    assert cli.disable_calls == [("d0", "d2")]  # d1 was already off
+    assert result.completed is True
+    assert result.already_disabled == ("d1",)
+
+
+def test_run_ads_own_selection_on_the_same_phone_changes_and_counts_nothing():
+    cli = FakeAdsApplyCli()
+    cli.list_disabled_result = {"d0", "d1"}
+    cli.journal_silenced = {"s0"}
+    progress: list[ApplyProgress] = []
+    result = ApplyController(cli, backup=BACKUP).run_ads(
+        ads_changes(2, 1), on_progress=progress.append
+    )
+
+    assert cli.disable_calls == [] and cli.silence_calls == []
+    assert result.completed is True
+    assert result.already_disabled == ("d0", "d1")
+    assert result.already_silenced == ("s0",)
+    assert result.silenced == ()
+    assert progress == []  # no batch at all
+
+
+def test_run_ads_resilences_an_app_an_update_turned_back_on():
+    cli = FakeAdsApplyCli()
+    cli.journal_silenced = {"s0"}
+    cli.unsilenced = ("s0",)  # in the journal, but granted again
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 1))
+    assert cli.silence_calls == [("s0",)]
+    assert result.already_silenced == ()
+
+
+def test_run_ads_unreadable_disabled_list_before_the_run_sends_everything():
+    cli = FakeAdsApplyCli()
+    cli.list_disabled_error = RuntimeError("adb gone")
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(2, 0))
+    assert cli.disable_calls == [("d0", "d1")]
+    assert result.already_disabled == ()

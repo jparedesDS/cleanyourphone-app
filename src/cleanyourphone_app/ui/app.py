@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QApplication
 from cleanyourphone_app.domain.models import ProbeData
 from cleanyourphone_app.domain.names import PackageNames
 from cleanyourphone_app.domain.session import SessionController
+from cleanyourphone_app.domain.support import cli_supports_wave_a
 from cleanyourphone_app.i18n.packages import PackageCatalog, default_package_catalog
 from cleanyourphone_app.i18n.translator import Translator
 from cleanyourphone_app.services.adb import (
@@ -26,7 +28,6 @@ from cleanyourphone_app.services.adb import (
 )
 from cleanyourphone_app.services.adb_wifi import WifiConnector
 from cleanyourphone_app.services.cli import CliClient
-from cleanyourphone_app.ui.write_lock import PhoneWriteLock
 from cleanyourphone_app.services.downloads import PlatformToolsDownloader
 from cleanyourphone_app.services.logging import (
     LOGGER_NAME,
@@ -38,6 +39,7 @@ from cleanyourphone_app.services.updates import (
     UpdateInfo,
     check_for_update,
 )
+from cleanyourphone_app.ui.write_lock import PhoneWriteLock
 from cleanyourphone_app.version import __version__
 
 from .main_window import MainWindow
@@ -114,10 +116,40 @@ class AppContext:
     # App names learnt this session, and the one-writer-at-a-time phone lock.
     package_names: PackageNames = field(default_factory=PackageNames)
     write_lock: PhoneWriteLock = field(default_factory=PhoneWriteLock)
+    # ``cleanyourphone --version`` output, read once per run (None: not yet,
+    # or the last read failed). Wave A features need CLI 0.5.0 or newer.
+    cli_version: str | None = None
+    _version_lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if not self.adb_path:
             self.adb_path = self.settings.adb_path
+
+    def read_cli_version(self) -> str | None:
+        """Read the sidecar version once; safe to call from a worker thread.
+
+        A failed read is not cached, so the next phone check tries again; until
+        then the app treats the sidecar as old (no wave A features).
+        """
+        with self._version_lock:
+            if self.cli_version is not None:
+                return self.cli_version
+            try:
+                self.cli_version = self.cli.version()
+            except Exception as error:  # noqa: BLE001 - unknown means "old"
+                logging.getLogger(LOGGER_NAME).warning(
+                    "could not read the CLI version: %s", type(error).__name__
+                )
+                return None
+            logging.getLogger(LOGGER_NAME).info("CLI %s", self.cli_version)
+            return self.cli_version
+
+    @property
+    def wave_a(self) -> bool:
+        """Whether the sidecar has ads, silence, guides, bisect and upkeep."""
+        return cli_supports_wave_a(self.cli_version)
 
     def _remember_adb_path(self, path: str) -> None:
         self.adb_path = path
@@ -177,6 +209,8 @@ class AppContext:
             "adb_info": None,
             "device_lister": lambda _info: [],
             "update_checker": lambda _version: None,
+            # Tests run against a wave A sidecar unless they say otherwise.
+            "cli_version": "CleanYourPhone 0.5.0",
         }
         valid = {field.name for field in fields(cls)}
         unknown = set(overrides) - valid
@@ -223,7 +257,13 @@ def run(argv: Sequence[str] | None = None) -> int:
     configure_logging(default_log_path())
     logging.getLogger(LOGGER_NAME).info("CleanYourPhone app %s starting", __version__)
 
-    window = MainWindow(create_context())
+    context = create_context()
+    # Read the sidecar version at startup, off the UI thread; the first phone
+    # check waits for it (``read_cli_version`` is locked and cached).
+    threading.Thread(
+        target=context.read_cli_version, name="cli-version", daemon=True
+    ).start()
+    window = MainWindow(context)
     window.start_flow()
     window.show()
     return int(app.exec())

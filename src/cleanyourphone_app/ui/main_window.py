@@ -57,7 +57,6 @@ from cleanyourphone_app.services.updates import (
 )
 from cleanyourphone_app.ui.dialogs import FeedbackDialog
 from cleanyourphone_app.ui.pages.ads_review import AdsReviewPage
-from cleanyourphone_app.ui.pages.guides import GuidesPage
 from cleanyourphone_app.ui.pages.apply import ApplyPage
 from cleanyourphone_app.ui.pages.backup import BackupPage
 from cleanyourphone_app.ui.pages.bisect import BisectPage
@@ -65,6 +64,7 @@ from cleanyourphone_app.ui.pages.blocked import SAFETY_DOCS_URL, BlockedPage
 from cleanyourphone_app.ui.pages.check import CheckPage
 from cleanyourphone_app.ui.pages.connect import ConnectPage, transport_for
 from cleanyourphone_app.ui.pages.done import DonePage
+from cleanyourphone_app.ui.pages.guides import GuidesPage
 from cleanyourphone_app.ui.pages.import_review import ImportReviewPage
 from cleanyourphone_app.ui.pages.review import ReviewPage
 from cleanyourphone_app.ui.pages.setup import SetupPage
@@ -771,11 +771,12 @@ class MainWindow(QMainWindow):
             target = "done"
         self.show_page(target)
 
-    def _show_import(self, plan: object) -> None:
+    def _show_import(self, plan: object, disabled: object = None) -> None:
         """Show a loaded selection file's rows; nothing is applied yet."""
         if not isinstance(plan, ImportPlan) or self.import_review_page is None:
             return
-        self.import_review_page.show_plan(plan)
+        off = disabled if isinstance(disabled, (set, frozenset)) else None
+        self.import_review_page.show_plan(plan, off)
         self.show_page("import_review")
 
     def _start_import_round(self) -> None:
@@ -784,6 +785,9 @@ class MainWindow(QMainWindow):
             reset = getattr(page, "reset", None)
             if callable(reset):
                 reset()
+        if self.done_page is not None:
+            # Undo on Done must use the new round's backup, not the old one.
+            self.done_page.start_round()
 
     # ------------------------------------------------------------- recheck
 
@@ -791,6 +795,8 @@ class MainWindow(QMainWindow):
         """Check what changed on this phone since the last session."""
         if self._recheck_call.active:
             return
+        if not self.context.wave_a:
+            return  # recheck and reapply need CLI 0.5.0 or newer
         self._recheck_mode = "read"
         self._recheck_item = None
         self._recheck_queue = []
@@ -837,7 +843,13 @@ class MainWindow(QMainWindow):
             return
         if isinstance(result, tuple) and len(result) == 2:
             key, kwargs = result
-            self._recheck_result = (str(key), dict(kwargs))
+            kwargs = dict(kwargs)
+            packages = kwargs.get("packages")
+            if isinstance(packages, tuple):
+                # Name each app the way every other screen does.
+                names = self.context.package_names
+                kwargs["packages"] = ", ".join(names.label(p) for p in packages)
+            self._recheck_result = (str(key), kwargs)
         self._next_recheck()
 
     def _recheck_failed(self, error: object) -> None:
@@ -846,12 +858,13 @@ class MainWindow(QMainWindow):
         )
         if self._recheck_mode == "read":
             return  # best effort: no banner
+        # The worker died before it knew which apps failed: no empty list.
         key = (
             "recheck.reapply_failed"
             if self._recheck_mode == "reapply"
-            else "recheck.enable_failed"
+            else "recheck.enable_failed_unknown"
         )
-        self._recheck_result = (key, {"packages": ""})
+        self._recheck_result = (key, {})
         self._next_recheck()
 
     def _recheck_finished(self) -> None:
@@ -985,7 +998,7 @@ class MainWindow(QMainWindow):
                     if not ok:
                         failed.append(package)
                 if failed:
-                    return "recheck.enable_failed", {"packages": ", ".join(failed)}
+                    return "recheck.enable_failed", {"packages": tuple(failed)}
                 return "recheck.enable_done", {"count": len(packages)}
 
             self._start_recheck_write("enable", enable_all)
@@ -997,6 +1010,22 @@ class MainWindow(QMainWindow):
                 return "recheck.backup_failed", {}
             if not bool(getattr(cli.reapply(), "ok", False)):
                 return "recheck.reapply_failed", {}
+            # "Listo" only when the phone says so: read it again.
+            try:
+                after = cli.recheck()
+            except Exception as error:  # noqa: BLE001 - unconfirmed, not done
+                logging.getLogger(LOGGER_NAME).warning(
+                    "recheck after reapply failed: %s", type(error).__name__
+                )
+                return "recheck.reapply_unconfirmed", {}
+            still = tuple(dict.fromkeys((*after.reenabled, *after.unsilenced)))
+            if still:
+                key = (
+                    "recheck.reapply_still_one"
+                    if len(still) == 1
+                    else "recheck.reapply_still_n"
+                )
+                return key, {"count": len(still), "packages": still}
             return "recheck.reapply_done", {}
 
         self._start_recheck_write("reapply", backup_then_reapply)

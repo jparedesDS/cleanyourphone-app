@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .models import ProbeData
@@ -13,6 +14,39 @@ CONNECT_GUIDE_URL = (
 
 MIN_SDK = 26
 
+# The first CLI release with ``ads``, ``silence``, ``bisect``, ``recheck``,
+# ``reapply``, ``export`` and ``import``. An older sidecar gets none of the
+# wave A features: the app behaves as it did before them.
+WAVE_A_MIN_CLI: tuple[int, int, int] = (0, 5, 0)
+
+_VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def parse_cli_version(text: object) -> tuple[int, int, int] | None:
+    """Return ``(major, minor, patch)`` from ``cleanyourphone --version``.
+
+    The output looks like ``CleanYourPhone 0.5.0``; a missing patch counts as
+    0 and a pre-release suffix (``0.5.0rc1``) is ignored. ``None`` when no
+    version can be read.
+    """
+    if not isinstance(text, str):
+        return None
+    match = _VERSION_RE.search(text)
+    if match is None:
+        return None
+    major, minor, patch = match.groups()
+    return int(major), int(minor), int(patch or 0)
+
+
+def cli_supports_wave_a(text: object) -> bool:
+    """Whether this sidecar has the wave A commands (numeric compare).
+
+    An unreadable version is treated as an old sidecar: the safe default is
+    to offer only what every supported CLI has.
+    """
+    version = parse_cli_version(text)
+    return version is not None and version >= WAVE_A_MIN_CLI
+
 
 @dataclass(frozen=True)
 class SupportedDecision:
@@ -23,7 +57,7 @@ class SupportedDecision:
     verification: str = "device"
 
 
-def decide_support(probe: ProbeData) -> SupportedDecision:
+def decide_support(probe: ProbeData, *, wave_a: bool = True) -> SupportedDecision:
     """Return whether the app may change packages on this phone.
 
     ``reason`` is a stable token for the UI: ``tv``, ``managed_unknown``,
@@ -40,6 +74,11 @@ def decide_support(probe: ProbeData) -> SupportedDecision:
 
     A documented profile is allowed into the manual review, never auto-apply.
     The UI must show its warning and require an explicit acknowledgement.
+
+    ``wave_a`` is False when the sidecar is older than :data:`WAVE_A_MIN_CLI`.
+    It has no ads path, so a phone without a profile gets the old
+    ``no_device_profile`` stop with the link to the skill site; profile phones
+    are decided as before.
     """
     if probe.is_tv:
         return SupportedDecision(allowed=False, reason="tv")
@@ -66,5 +105,9 @@ def decide_support(probe: ProbeData) -> SupportedDecision:
             reason="documented",
             profile_ids=tuple(probe.documented_profiles),
             verification="documented",
+        )
+    if not wave_a:
+        return SupportedDecision(
+            allowed=False, reason="no_device_profile", link=SKILL_URL
         )
     return SupportedDecision(allowed=True, reason="ads_only")

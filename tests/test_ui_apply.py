@@ -1148,7 +1148,7 @@ def test_preview_failure_keeps_the_failed_summary_and_scoped_copy(qtbot):
             ("restore", "--dry-run"), 1, "", "journal unavailable"
         )
     )
-    window.done_page._controller = undo_controller
+    window.done_page._injected_controller = undo_controller
 
     window.apply_page.apply_button.click()
     qtbot.waitUntil(

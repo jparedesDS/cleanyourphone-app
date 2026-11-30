@@ -1,7 +1,13 @@
 import pytest
 
 from cleanyourphone_app.domain.models import ProbeData
-from cleanyourphone_app.domain.support import SKILL_URL, decide_support
+from cleanyourphone_app.domain.support import (
+    SKILL_URL,
+    WAVE_A_MIN_CLI,
+    cli_supports_wave_a,
+    decide_support,
+    parse_cli_version,
+)
 
 
 def probe(**overrides) -> ProbeData:
@@ -153,3 +159,65 @@ def test_support_decision_table(overrides, allowed, reason):
     assert decision.reason == reason
     if reason == "ads_only":
         assert decision.profile_ids == ()
+
+
+# ---------------------------------------------------------------------------
+# Sidecar version guard: wave A features need CLI 0.5.0 or newer.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("CleanYourPhone 0.5.0", (0, 5, 0)),
+        ("cleanyourphone 0.3.4\n", (0, 3, 4)),
+        ("0.10.1", (0, 10, 1)),
+        ("CleanYourPhone 1.2", (1, 2, 0)),
+        ("CleanYourPhone 0.5.0rc1", (0, 5, 0)),
+        ("CleanYourPhone", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_parse_cli_version(text, expected):
+    assert parse_cli_version(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "supported"),
+    [
+        ("CleanYourPhone 0.5.0", True),
+        ("CleanYourPhone 0.5.1", True),
+        ("CleanYourPhone 0.10.0", True),  # numeric, not string, compare
+        ("CleanYourPhone 1.0.0", True),
+        ("CleanYourPhone 0.4.9", False),
+        ("CleanYourPhone 0.3.4", False),
+        ("not a version", False),
+        (None, False),
+    ],
+)
+def test_cli_supports_wave_a_compares_numerically(text, supported):
+    assert WAVE_A_MIN_CLI == (0, 5, 0)
+    assert cli_supports_wave_a(text) is supported
+
+
+def test_old_sidecar_blocks_a_phone_without_profile_with_the_skill_link():
+    decision = decide_support(probe(auto_apply_profiles=()), wave_a=False)
+    assert decision.allowed is False
+    assert decision.reason == "no_device_profile"
+    assert decision.link == SKILL_URL
+
+
+def test_old_sidecar_keeps_the_profile_paths():
+    decision = decide_support(probe(), wave_a=False)
+    assert decision.allowed is True and decision.reason == "supported"
+    documented = decide_support(
+        probe(auto_apply_profiles=(), documented_profiles=("pixel-8-doc",)),
+        wave_a=False,
+    )
+    assert documented.allowed is True and documented.reason == "documented"
+    # Safety blockers do not depend on the sidecar.
+    assert decide_support(probe(managed=True), wave_a=False).reason == "managed"
+
+
+def test_new_sidecar_is_the_default():
+    assert decide_support(probe(auto_apply_profiles=())).reason == "ads_only"

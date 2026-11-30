@@ -8,6 +8,9 @@ that this app can apply on this phone can be ticked:
 - ``kind`` ``disabled`` or ``silenced`` (an ``unsupported`` row is shown but
   never actionable),
 - installed and not blocked,
+- not already off: a ``disabled`` row whose app the phone already has disabled
+  (read with ``list --state disabled`` when the file was loaded) is marked
+  "ya desactivada" and is not tickable,
 - a ``silenced`` row only on Android 13 or newer.
 
 Continue starts a new ads-path round on the same phone with the ticked rows
@@ -17,7 +20,7 @@ batches and verify. The page itself never writes to the phone.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
@@ -53,14 +56,22 @@ def _clear_layout(layout: QLayout) -> None:
             widget.deleteLater()
 
 
-def row_block(row: ImportRow, sdk: int) -> str | None:
-    """Why a row cannot be ticked (an i18n key), or ``None`` when it can."""
+def row_block(
+    row: ImportRow, sdk: int, disabled: Iterable[str] | None = None
+) -> str | None:
+    """Why a row cannot be ticked (an i18n key), or ``None`` when it can.
+
+    ``disabled`` is the phone's disabled list read with the plan; ``None``
+    when it could not be read (then no row is marked as already off).
+    """
     if row.kind not in _ACTIONS:
         return "import_review.mark_unsupported"
     if not row.installed:
         return "import_review.mark_not_installed"
     if row.blocked:
         return "import_review.mark_blocked"
+    if row.kind == "disabled" and disabled is not None and row.package in disabled:
+        return "import_review.mark_already_off"
     if row.kind == "silenced" and sdk < 33:
         return "import_review.mark_silence_old"
     return None
@@ -280,9 +291,12 @@ class ImportReviewPage(Page):
 
     # ---------------------------------------------------------------- actions
 
-    def show_plan(self, plan: ImportPlan) -> None:
+    def show_plan(
+        self, plan: ImportPlan, disabled: Iterable[str] | None = None
+    ) -> None:
         if not isinstance(plan, ImportPlan):
             raise TypeError("plan must be an ImportPlan")
+        off = None if disabled is None else frozenset(disabled)
         self.plan = plan
         self.next_page = None
         self._clear_error()
@@ -297,7 +311,7 @@ class ImportReviewPage(Page):
                 continue
             widget = ImportRowWidget(
                 row,
-                block=row_block(row, sdk),
+                block=row_block(row, sdk, off),
                 tr=self.tr,
                 name=names.name_for(row.package),
                 parent=self,
