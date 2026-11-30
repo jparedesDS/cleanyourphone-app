@@ -615,6 +615,41 @@ class RecheckData:
 
 
 @dataclass(frozen=True)
+class ReportJournal:
+    """The journal sections of ``report --json``: what this tool changed.
+
+    ``packages`` are the packages the tool disabled and ``silenced`` the ones
+    whose notification permission it revoked. ``identified`` is false when the
+    CLI could not identify the phone; then both sections are unknown, not
+    empty.
+    """
+
+    identified: bool
+    packages: tuple[str, ...] = ()
+    silenced: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> ReportJournal:
+        payload = _mapping(payload, "report")
+        sections: dict[str, tuple[str, ...]] = {}
+        for key in ("packages", "silenced"):
+            value = payload.get(key)
+            if value is None:
+                sections[key] = ()
+                continue
+            section = _mapping(value, f"report {key}")
+            for package in section:
+                if not isinstance(package, str) or not package.strip():
+                    raise ValueError(f"report {key} has an invalid package id")
+            sections[key] = tuple(sorted(section))
+        return cls(
+            identified=_required_bool(payload, "identified", "report identified"),
+            packages=sections["packages"],
+            silenced=sections["silenced"],
+        )
+
+
+@dataclass(frozen=True)
 class ImportRow:
     package: str
     kind: str

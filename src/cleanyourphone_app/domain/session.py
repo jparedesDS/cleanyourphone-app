@@ -25,6 +25,7 @@ from .support import SupportedDecision
 
 PATHS: tuple[str, ...] = ("profile", "ads")
 ADS_ACTIONS: tuple[str, ...] = ("disable", "silence")
+MANUAL_STATUSES: tuple[str, ...] = ("opened", "failed", "pending")
 
 
 class Transport(StrEnum):
@@ -100,7 +101,7 @@ class SessionController:
         self.selected_packages: tuple[str, ...] = ()
         self.path: str = "profile"
         self.ads_actions: tuple[tuple[str, str], ...] = ()
-        self.manual_steps: tuple[tuple[str, str], ...] = ()
+        self.manual_steps: tuple[tuple[str, str, str], ...] = ()
         self.completed_batches = 0
         self.blocked_reason: str | None = None
         self.blocked_link: str | None = None
@@ -326,14 +327,18 @@ class SessionController:
     def set_ads_selection(
         self,
         changes: Iterable[tuple[str, str]],
-        manual: Iterable[tuple[str, str]] = (),
+        manual: Iterable[tuple[str, str, str]] = (),
+        *,
+        allow_empty: bool = False,
     ) -> tuple[tuple[str, str], ...]:
         """Store the ticked ads rows as ``(package, action)`` pairs.
 
         ``action`` is ``disable`` or ``silence``; anything else is refused so
         an unknown action can never reach the CLI. ``manual`` holds
-        ``(package, name)`` pairs the person handles on the phone themselves;
-        they are kept for the Done page only and are never applied.
+        ``(package, name, status)`` steps the person handles on the phone
+        themselves (status ``opened``, ``failed`` or ``pending``); they are
+        kept for the Done page only and are never applied. ``allow_empty``
+        records a manual-only finish: no change at all, so apply stays locked.
         """
         self._require_state(
             SessionState.BACKUP,
@@ -357,13 +362,18 @@ class SessionController:
             seen.add(package)
             pairs.append((package, action))
 
-        steps: list[tuple[str, str]] = []
+        if not pairs and not allow_empty:
+            raise ValueError("choose at least one change")
+
+        steps: list[tuple[str, str, str]] = []
         for item in manual:
-            package, name = item
+            package, name, status = item
             _require_text(package, "package id")
             if package in seen:
                 raise ValueError("a manual step cannot also be applied")
-            steps.append((package, str(name or package)))
+            if status not in MANUAL_STATUSES:
+                raise ValueError(f"unknown manual step status {status!r}")
+            steps.append((package, str(name or package), status))
 
         self.ads_actions = tuple(pairs)
         self.selected_packages = tuple(package for package, _action in pairs)

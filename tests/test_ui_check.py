@@ -136,7 +136,7 @@ def test_supported_phone_offers_both_paths_ads_first(qtbot, fake_cli, fake_conte
     assert page.ads_card.isHidden() is False
     assert page.ads_button.property("primary") is True
     assert page.continue_button.property("primary") is False
-    assert page.ads_button.text() == "Clean only ads and spam"
+    assert page.ads_button.text() == "Review ads and spam"
     assert page.profile_combo.currentData() == "pixel-8"
     assert page.continue_button.isEnabled() is True
     assert fake_context.session.state is SessionState.CONNECTING
@@ -407,13 +407,13 @@ def test_blocked_page_skill_button_opens_the_skill_site(
     page = BlockedPage(fake_context)
     qtbot.addWidget(page)
 
-    page.show_blocked("no_device_profile", SKILL_URL)
+    page.show_blocked("untested_build", SKILL_URL)
 
-    assert page.reason == "no_device_profile"
+    assert page.reason == "untested_build"
     assert page.link == SKILL_URL
-    assert page.reason_label.text() == fake_context.translator.tr(
-        "blocked.no_profile"
-    )
+    # A phone without a profile is never blocked any more: it gets the ads
+    # path, so the stop screen has no copy for it.
+    assert "no_device_profile" not in blocked_module.REASON_KEYS
     assert page.skill_button.text() == fake_context.translator.tr("blocked.skill")
     assert page.skill_button.property("primary") is True
     assert page.skill_button.isVisibleTo(page) is True
@@ -574,7 +574,7 @@ def test_window_takes_an_unprofiled_phone_to_backup_on_the_ads_path(qtbot):
         timeout=5000,
     )
     assert window.current_page_name == "check"
-    assert window.check_page.ads_button.text() == "Limpiar solo anuncios y spam"
+    assert window.check_page.ads_button.text() == "Revisar anuncios y spam"
 
     window.check_page.ads_button.click()
 

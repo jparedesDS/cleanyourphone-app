@@ -10,8 +10,11 @@ On Android 8-12 (``silence_supported`` false) a silence row is a step the
 person does on the phone: it is shown unticked and cannot be ticked, with an
 "Open on the phone" button that opens that app's notification screen through
 ``ads open --notifications``. Those rows are never sent to the CLI and never
-counted as undoable changes; Done lists the ones the person opened under "You
-turned these off yourself".
+counted as undoable changes; Done lists the ones the person opened (or could
+not open) under "Steps you did on the phone".
+
+A phone where every row is such a manual step has nothing for the app to
+change: the page says so and offers Finish, which shows Done without applying.
 
 The page records the selection with ``set_ads_selection`` and leaves the
 session in ``REVIEW``; Apply owns the ``start_apply()`` transition.
@@ -36,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from cleanyourphone_app.domain.apply import ApplyResult, ApplySummary
 from cleanyourphone_app.domain.models import AdsData, AdsRow
 from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.services.logging import LOGGER_NAME
@@ -241,6 +245,10 @@ class AdsRowWidget(QFrame):
 class AdsReviewPage(Page):
     """A checklist of the ad and spam apps found on this phone."""
 
+    # Emitted with a non-applying ApplySummary when a manual-only phone
+    # finishes; the window shows it on Done.
+    finished_manual = Signal(object)
+
     def __init__(
         self,
         context: AppContext,
@@ -254,6 +262,7 @@ class AdsReviewPage(Page):
         self._error_key: str | None = None
         self._opening: str | None = None
         self._opened: list[str] = []
+        self._open_status: dict[str, str] = {}
         self.ads: AdsData | None = None
         self.row_widgets: dict[str, AdsRowWidget] = {}
         self._call = BackgroundCall(self)
@@ -292,10 +301,34 @@ class AdsReviewPage(Page):
     def manual_rows(self) -> tuple[AdsRowWidget, ...]:
         return tuple(w for w in self.row_widgets.values() if w.manual)
 
-    def opened_manual_steps(self) -> tuple[tuple[str, str], ...]:
-        """``(package, name)`` for the manual steps opened on the phone."""
+    @property
+    def manual_only(self) -> bool:
+        """Every row is a step on the phone: nothing for the app to change."""
+        return (
+            self.ads is not None
+            and bool(self.row_widgets)
+            and all(w.manual for w in self.row_widgets.values())
+        )
+
+    def opened_manual_steps(self) -> tuple[tuple[str, str, str], ...]:
+        """``(package, name, status)`` for the manual steps the person tried.
+
+        ``status`` is ``opened`` or ``failed`` (the screen could not be opened;
+        Done gives the path to do it by hand). Untouched rows are left out.
+        """
         names = {w.package: w.row.name for w in self.manual_rows()}
-        return tuple((pkg, names[pkg]) for pkg in self._opened if pkg in names)
+        return tuple(
+            (pkg, names[pkg], self._open_status[pkg])
+            for pkg in self._opened
+            if pkg in names and pkg in self._open_status
+        )
+
+    def all_manual_steps(self) -> tuple[tuple[str, str, str], ...]:
+        """Every manual row, untouched ones as ``pending``, in display order."""
+        return tuple(
+            (w.package, w.row.name, self._open_status.get(w.package, "pending"))
+            for w in self.manual_rows()
+        )
 
     # ------------------------------------------------------------------ build
 
@@ -379,12 +412,27 @@ class AdsReviewPage(Page):
         self.apply_button.clicked.connect(self._continue_to_apply)
         self.primary_button = self.apply_button
 
+        self.manual_only_label = QLabel(self)
+        self.manual_only_label.setObjectName("ads_review_manual_only")
+        self.manual_only_label.setProperty("role", "brand")
+        self.manual_only_label.setWordWrap(True)
+        self.manual_only_label.hide()
+
+        self.finish_button = QPushButton(self)
+        self.finish_button.setObjectName("ads_review_finish_button")
+        self.finish_button.setProperty("primary", True)
+        self.finish_button.setMinimumHeight(_TARGET_HEIGHT)
+        self.finish_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.finish_button.clicked.connect(self._finish_manual_only)
+        self.finish_button.hide()
+
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(10)
         actions.addWidget(self.retry_button)
         actions.addStretch(1)
         actions.addWidget(self.apply_button)
+        actions.addWidget(self.finish_button)
 
         layout.addWidget(self.title_label)
         layout.addWidget(self.body_label)
@@ -394,6 +442,7 @@ class AdsReviewPage(Page):
         layout.addWidget(self.scroll, 1)
         layout.addWidget(self.empty_label)
         layout.addWidget(self.nothing_selected_label)
+        layout.addWidget(self.manual_only_label)
         layout.addWidget(self.error_label)
         layout.addLayout(actions)
 
@@ -428,6 +477,7 @@ class AdsReviewPage(Page):
         self._has_run = False
         self._opening = None
         self._opened = []
+        self._open_status = {}
         self.ads = None
         self.next_page = None
         self._clear_rows()
@@ -438,7 +488,8 @@ class AdsReviewPage(Page):
         self._update_selection_state()
 
     def _continue_to_apply(self, checked: bool = False) -> None:
-        if self._busy or self.ads is None:
+        # Wait for an in-flight "Open on the phone" so its step is recorded.
+        if self._busy or self.ads is None or self._open_call.active:
             return
         changes = self.selected_changes()
         if not changes:
@@ -456,6 +507,28 @@ class AdsReviewPage(Page):
         # ApplyPage owns the REVIEW -> APPLYING transition.
         self._go("apply")
 
+    def _finish_manual_only(self, checked: bool = False) -> None:
+        """Nothing to apply: record the steps and show Done without writing."""
+        if self._busy or not self.manual_only or self._open_call.active:
+            return
+        steps = self.all_manual_steps()
+        try:
+            self.context.session.set_ads_selection((), manual=steps, allow_empty=True)
+        except (SessionError, ValueError, TypeError):
+            self._show_error("ads_review.not_ready", retry=False)
+            return
+        self._clear_error()
+        summary = ApplySummary(
+            result=ApplyResult(completed=True),
+            applied=(),
+            selected=(),
+            path="ads",
+            manual=steps,
+            manual_only=True,
+        )
+        self.finished_manual.emit(summary)
+        self._go("done")
+
     def _open_on_phone(self, package: str) -> None:
         widget = self.row_widgets.get(package)
         if widget is None or not widget.manual or self._open_call.active:
@@ -470,6 +543,8 @@ class AdsReviewPage(Page):
             self._opening = None
             widget.set_open_busy(False)
             widget.set_open_status(None)
+        # Apply and Finish wait while the open is in flight.
+        self._update_selection_state()
 
     # --------------------------------------------------------------- workers
 
@@ -496,19 +571,29 @@ class AdsReviewPage(Page):
         widget = self.row_widgets.get(package or "")
         if widget is None:
             return
+        if package not in self._opened:
+            self._opened.append(package)
         if _result_ok(result):
-            if package not in self._opened:
-                self._opened.append(package)
+            self._open_status[package] = "opened"
             widget.set_open_status("ads_review.opened")
         else:
+            # A failed open is listed on Done with the path to do it by hand,
+            # unless the person later opens it successfully.
+            if self._open_status.get(package) != "opened":
+                self._open_status[package] = "failed"
             widget.set_open_status("ads_review.open_failed", name=widget.row.name)
 
     def _open_failed(self, error: object) -> None:
         logging.getLogger(LOGGER_NAME).warning(
             "ads open failed: %s", type(error).__name__
         )
-        widget = self.row_widgets.get(self._opening or "")
+        package = self._opening or ""
+        widget = self.row_widgets.get(package)
         if widget is not None:
+            if package not in self._opened:
+                self._opened.append(package)
+            if self._open_status.get(package) != "opened":
+                self._open_status[package] = "failed"
             widget.set_open_status("ads_review.open_failed", name=widget.row.name)
 
     def _open_finished(self) -> None:
@@ -516,6 +601,7 @@ class AdsReviewPage(Page):
         if widget is not None:
             widget.set_open_busy(False)
         self._opening = None
+        self._update_selection_state()
 
     # ----------------------------------------------------------------- rows
 
@@ -559,12 +645,20 @@ class AdsReviewPage(Page):
         key = "ads_review.apply_one" if count == 1 else "ads_review.apply_n"
         self.apply_button.setText(self.tr(key, count=count))
         self.apply_button.setAccessibleName(self.apply_button.text())
+        opening = self._open_call.active
+        manual_only = self.manual_only and not self._busy
+        # One primary action: Apply, or Finish when nothing can be applied.
+        self.apply_button.setVisible(not manual_only)
+        self.finish_button.setVisible(manual_only)
+        self.manual_only_label.setVisible(manual_only)
         self.apply_button.setEnabled(
-            self.ads is not None and count > 0 and not self._busy
+            self.ads is not None and count > 0 and not self._busy and not opening
         )
+        self.finish_button.setEnabled(manual_only and not opening)
         self.nothing_selected_label.setVisible(
             self.ads is not None
             and bool(self.row_widgets)
+            and not manual_only
             and count == 0
             and not self._busy
         )
@@ -603,6 +697,8 @@ class AdsReviewPage(Page):
         self.empty_label.setText(self.tr("ads_review.empty"))
         self.nothing_selected_label.setText(self.tr("ads_review.nothing_selected"))
         self.retry_button.setText(self.tr("ads_review.retry"))
+        self.manual_only_label.setText(self.tr("ads_review.manual_only"))
+        self.finish_button.setText(self.tr("ads_review.finish"))
         if self._error_key is not None:
             self.error_label.setText(self.tr(self._error_key))
         for widget in self.row_widgets.values():
@@ -617,8 +713,10 @@ class AdsReviewPage(Page):
             self.busy_label,
             self.empty_label,
             self.nothing_selected_label,
+            self.manual_only_label,
         ):
             label.setAccessibleName(label.text())
+        self.finish_button.setAccessibleName(self.finish_button.text())
         self.retry_button.setAccessibleName(self.retry_button.text())
         self.apply_button.setAccessibleName(self.apply_button.text())
 

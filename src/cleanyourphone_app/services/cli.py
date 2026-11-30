@@ -26,6 +26,7 @@ from cleanyourphone_app.domain.models import (
     ProbeData,
     RebootResult,
     RecheckData,
+    ReportJournal,
 )
 
 _T = TypeVar("_T")
@@ -805,6 +806,37 @@ class CliClient:
 
     def recheck(self) -> RecheckData:
         return self._read_json(("--json", "recheck"), RecheckData.from_dict)
+
+    def report_json(self) -> ReportJournal:
+        """Read the undo journal sections through ``report --json``.
+
+        The CLI also writes ``report.md`` next to the backup on this computer
+        and prints a line before the JSON object, so the object is read from
+        its first line. Exit 1 only means a verify check failed; the journal
+        sections are still valid.
+        """
+        args = ("--json", "report")
+        result = self.run(args)
+        if result.returncode not in (0, 1):
+            raise CliProtocolError(
+                _message(args, f"exited with {result.returncode}", result.stderr)
+            )
+        stdout = result.stdout
+        if stdout.startswith("{"):
+            start = 0
+        else:
+            start = stdout.find("\n{") + 1
+            if start == 0:
+                raise CliProtocolError(
+                    _message(args, "returned no JSON", result.stderr)
+                )
+        try:
+            payload = json.loads(stdout[start:])
+            return ReportJournal.from_dict(payload)
+        except (json.JSONDecodeError, TypeError, ValueError, KeyError) as exc:
+            raise CliProtocolError(
+                _message(args, f"returned an invalid payload: {exc}", result.stderr)
+            ) from exc
 
     def reapply(self) -> CliResult:
         return self.run(("reapply", "--yes"), timeout=600)

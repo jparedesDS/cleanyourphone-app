@@ -160,6 +160,20 @@ QFrame#DocumentedNotice {
     border-radius: 8px;
 }
 
+/* The recommended ads path on Check: a calm, accent-tinted card. */
+QFrame#AdsChoiceCard {
+    background-color: #1B1C21;
+    border: 2px solid #A78BFA;
+    border-radius: 10px;
+}
+
+/* Steps the person did on the phone: informational, not a change we made. */
+QFrame#ManualStepsCard {
+    background-color: #17181C;
+    border: 1px dashed #6B7280;
+    border-radius: 8px;
+}
+
 QFrame#PackageRow:hover {
     border-color: #A78BFA;
 }

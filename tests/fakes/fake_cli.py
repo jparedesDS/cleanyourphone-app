@@ -214,6 +214,15 @@ REBOOT = {
     "checks": VERIFY_CHECKS,
 }
 
+REPORT = {
+    "path": "C:/fake/backup/report.md",
+    "identified": True,
+    "packages": {"com.miui.msa.global": {"why": "ads", "at": "now", "profile": ""}},
+    "silenced": {"com.facebook.system": {"why": "ads", "at": "now"}},
+    "checks": VERIFY_CHECKS,
+    "dns": {"mode": "off", "specifier": ""},
+}
+
 ENV_KEYS = (
     "ADB",
     "CLEANYOURPHONE_PROFILES",
@@ -444,6 +453,11 @@ def main(argv: list[str]) -> int:
     if command == "recheck":
         print(_json_text("recheck", RECHECK))
         return _exit_code("RECHECK")
+
+    if command == "report":
+        print("Report written to C:/fake/backup/report.md")
+        print(_json_text("report", REPORT))
+        return _exit_code("REPORT")
 
     if command == "reapply":
         print("Reapplied." if "--yes" in rest else "Dry run. Re-run with --yes.")

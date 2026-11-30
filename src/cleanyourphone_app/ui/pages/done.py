@@ -203,7 +203,7 @@ class DonePage(Page):
         self.bench_card.hide()
 
         self.manual_card = QFrame(self)
-        self.manual_card.setObjectName("DocumentedNotice")
+        self.manual_card.setObjectName("ManualStepsCard")
         manual_layout = QVBoxLayout(self.manual_card)
         manual_layout.setContentsMargins(16, 14, 16, 14)
         manual_layout.setSpacing(6)
@@ -390,13 +390,34 @@ class DonePage(Page):
             return
 
         result = summary.result
-        if summary.path == "ads":
-            silenced = len(summary.silenced)
+        ads = summary.path == "ads"
+        self.body_label.setText(
+            self.tr("done.body_manual_only" if summary.manual_only else "done.body")
+        )
+        if summary.manual_only:
+            # Nothing was changed by the app: only the steps on the phone.
+            self._render_manual(summary)
+            self._render_backup()
+            for widget in (
+                self.count_label,
+                self.verified_label,
+                self.status_label,
+                self.summary_warning_label,
+                self.error_label,
+                self.remaining_caption,
+                self.remaining_label,
+            ):
+                widget.hide()
+            self._hide_ads()
+            self._hide_bench()
+            return
+        if ads:
+            # Silenced counts only what the journal confirms for this run.
             self.count_label.setText(
                 self.tr(
                     "done.count_ads",
-                    disabled=len(summary.applied) - silenced,
-                    silenced=silenced,
+                    disabled=len(summary.disabled),
+                    silenced=len(summary.silenced),
                 )
             )
         else:
@@ -436,11 +457,16 @@ class DonePage(Page):
             self.status_label.show()
             self.summary_warning_label.hide()
             self.error_label.hide()
-            self.remaining_caption.hide()
-            self.remaining_label.hide()
+            if ads and result.silence_unconfirmed:
+                self._render_remaining(result)
+            else:
+                self.remaining_caption.hide()
+                self.remaining_label.hide()
         elif failed:
             self.status_label.hide()
-            self.summary_warning_label.setText(self.tr("done.failed"))
+            self.summary_warning_label.setText(
+                self.tr("done.failed_ads" if ads else "done.failed")
+            )
             self.summary_warning_label.show()
             self.error_label.hide()
             self._render_remaining(result)
@@ -464,7 +490,8 @@ class DonePage(Page):
     def _render_remaining(self, result: ApplyResult) -> None:
         self.remaining_caption.setText(self.tr("done.remaining_caption"))
         self.remaining_caption.show()
-        self.remaining_label.setText(remaining_text(self.tr, result))
+        ads = self.summary is not None and self.summary.path == "ads"
+        self.remaining_label.setText(remaining_text(self.tr, result, ads=ads))
         self.remaining_label.show()
 
     def _render_manual(self, summary: ApplySummary) -> None:
@@ -473,9 +500,15 @@ class DonePage(Page):
             self.manual_card.hide()
             return
         self.manual_title_label.setText(self.tr("done.manual_title"))
-        self.manual_list_label.setText(
-            "\n".join(f"\u2022 {name} ({package})" for package, name in summary.manual)
-        )
+        lines: list[str] = []
+        for package, name, status in summary.manual:
+            if status == "opened":
+                lines.append(self.tr("done.manual_opened", name=name, package=package))
+            elif status == "failed":
+                lines.append(self.tr("done.manual_failed", name=name, package=package))
+            else:
+                lines.append(self.tr("done.manual_pending", name=name, package=package))
+        self.manual_list_label.setText("\n".join(lines))
         self.manual_how_label.setText(self.tr("done.manual_how"))
         for label in (
             self.manual_title_label,
@@ -765,6 +798,7 @@ class DonePage(Page):
     def _update_actions(self) -> None:
         available = (
             self.summary is not None
+            and not self.summary.manual_only
             and self.backup is not None
             and not self._undo_done
         )
@@ -796,6 +830,7 @@ class DonePage(Page):
         self._hide_ads()
         self._hide_bench()
         self.manual_card.hide()
+        self.body_label.setText(self.tr("done.body"))
         self.verified_label.hide()
         self.backup_caption.hide()
         self.backup_label.clear()

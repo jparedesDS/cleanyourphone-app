@@ -549,12 +549,12 @@ def test_ads_path_needs_no_profile_but_a_backup_and_changes():
 
     s.set_ads_selection(
         [("com.ads.a", "disable"), ("com.ads.b", "silence")],
-        manual=[("com.ads.c", "Promo app")],
+        manual=[("com.ads.c", "Promo app", "opened")],
     )
 
     assert s.ads_actions == (("com.ads.a", "disable"), ("com.ads.b", "silence"))
     assert s.selected_packages == ("com.ads.a", "com.ads.b")
-    assert s.manual_steps == (("com.ads.c", "Promo app"),)
+    assert s.manual_steps == (("com.ads.c", "Promo app", "opened"),)
     assert s.can_apply() is True
 
 
@@ -580,7 +580,7 @@ def test_ads_path_refuses_a_manual_step_that_is_also_applied():
     s = ads_session()
     with pytest.raises(ValueError):
         s.set_ads_selection(
-            [("com.ads.a", "silence")], manual=[("com.ads.a", "Promo")]
+            [("com.ads.a", "silence")], manual=[("com.ads.a", "Promo", "opened")]
         )
 
 
@@ -610,3 +610,22 @@ def test_connected_rejects_an_unknown_path():
     s.start()
     with pytest.raises(ValueError):
         s.connected("usb-1", Transport.USB, probe(), path="everything")
+
+
+def test_ads_path_needs_a_change_unless_it_is_a_manual_only_finish():
+    s = ads_session()
+    with pytest.raises(ValueError):
+        s.set_ads_selection([])
+    s.set_ads_selection(
+        [], manual=[("com.ads.c", "Promo", "pending")], allow_empty=True
+    )
+    assert s.manual_steps == (("com.ads.c", "Promo", "pending"),)
+    assert s.can_apply() is False
+
+
+def test_ads_path_refuses_an_unknown_manual_status():
+    s = ads_session()
+    with pytest.raises(ValueError):
+        s.set_ads_selection(
+            [("com.ads.a", "disable")], manual=[("com.ads.c", "Promo", "done")]
+        )

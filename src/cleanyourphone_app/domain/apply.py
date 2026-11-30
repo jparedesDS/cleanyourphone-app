@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .batches import split_batches
@@ -38,9 +38,15 @@ class ApplyResult:
     completed: bool
     failed_batch: tuple[str, ...] | None = None
     remaining_disabled: tuple[str, ...] = ()
-    # Ads path only: packages the CLI silenced in earlier, verified batches,
-    # and the action of the batch that failed ("disable" or "silence").
-    remaining_silenced: tuple[str, ...] = ()
+    # Ads path only. ``silenced``: packages this run really silenced (journal
+    # minus re-granted). ``regranted``: packages of a failed silence batch
+    # whose notifications are on again. ``silence_unconfirmed``: silence
+    # packages whose state could not be read back. ``disabled_unknown``: the
+    # disabled list could not be read after a failure or stop.
+    silenced: tuple[str, ...] = ()
+    regranted: tuple[str, ...] = ()
+    silence_unconfirmed: tuple[str, ...] = ()
+    disabled_unknown: bool = False
     failed_action: str | None = None
     rollback_verified: bool = False
     verify: dict = field(default_factory=dict)
@@ -74,11 +80,15 @@ class ApplySummary:
     applied: tuple[str, ...]
     selected: tuple[str, ...]
     stopped: bool = False
-    # Ads path only: the applied packages that were silenced (not disabled),
-    # and the (package, name) steps the person did on the phone themselves.
+    # Ads path only: the applied disables, the packages really silenced, and
+    # the (package, name, status) steps done on the phone itself, where status
+    # is "opened", "failed" (the screen could not be opened) or "pending".
+    # ``manual_only`` means the app changed nothing: only manual steps.
     path: str = "profile"
+    disabled: tuple[str, ...] = ()
     silenced: tuple[str, ...] = ()
-    manual: tuple[tuple[str, str], ...] = ()
+    manual: tuple[tuple[str, str, str], ...] = ()
+    manual_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -362,13 +372,20 @@ class ApplyController:
         protected list, roles, the alarm-app check) refuse anything unsafe and
         a refusal is a failed batch. The run stops on the first failed batch
         and reports what the phone still has changed.
+
+        Whatever the outcome, when a silence batch was sent the result says
+        only what is true: the packages silenced by this run are the ones the
+        journal (``report --json``) lists as silenced, minus any that
+        ``recheck`` finds granted again. ``silence`` may skip a package (its
+        permission was not granted), and a failed batch is rolled back by the
+        CLI, so a sent package is never counted as silenced by itself.
         """
         pairs = _ads_changes(changes)
         batches = ads_batches(pairs, self._batch_size)
         disable_packages = tuple(p for p, action in pairs if action == "disable")
         total = len(batches)
         applied: list[str] = []
-        silenced: list[str] = []
+        attempted_silence: list[str] = []
         last_verify: dict = {}
 
         for index, (action, batch) in enumerate(batches, start=1):
@@ -379,12 +396,14 @@ class ApplyController:
                         index, total, batch, tuple(applied), "stopped", action
                     ),
                 )
-                return ApplyResult(
+                disabled = self._read_disabled()
+                return self._ads_result(
                     completed=False,
+                    attempted_silence=attempted_silence,
                     failed_batch=None,
-                    remaining_disabled=self._remaining(disable_packages),
-                    remaining_silenced=tuple(silenced),
-                    rollback_verified=False,
+                    failed_action=None,
+                    disabled=disabled,
+                    disable_packages=disable_packages,
                     verify=last_verify or self._safe_verify(),
                 )
 
@@ -392,44 +411,52 @@ class ApplyController:
                 on_progress,
                 ApplyProgress(index, total, batch, tuple(applied), "started", action),
             )
+            if action == "silence":
+                attempted_silence.extend(batch)
             send = self._cli.disable if action == "disable" else self._cli.silence
+            failed = False
+            verify: dict | None = None
             try:
                 result = send(batch)
+                failed = not _result_ok(result)
             except Exception as error:  # noqa: BLE001 - inspect the phone first
                 logging.getLogger(LOGGER_NAME).warning(
                     "ads %s failed: %s", action, type(error).__name__
                 )
-                return self._ads_failure(disable_packages, batch, action, silenced)
-            if not _result_ok(result):
-                return self._ads_failure(disable_packages, batch, action, silenced)
-
-            try:
-                verify = self._verify()
-            except Exception as error:  # noqa: BLE001 - unverified is not success
-                logging.getLogger(LOGGER_NAME).warning(
-                    "ads verify failed: %s", type(error).__name__
-                )
-                return self._ads_failure(disable_packages, batch, action, silenced)
-            if not _checks_pass(verify):
+                failed = True
+            if not failed:
+                try:
+                    verify = self._verify()
+                except Exception as error:  # noqa: BLE001 - unverified is not success
+                    logging.getLogger(LOGGER_NAME).warning(
+                        "ads verify failed: %s", type(error).__name__
+                    )
+                    failed = True
+                else:
+                    failed = not _checks_pass(verify)
+            if failed:
                 return self._ads_failure(
-                    disable_packages, batch, action, silenced, verify=verify
+                    disable_packages,
+                    batch,
+                    action,
+                    attempted_silence,
+                    verify=verify,
                 )
 
             applied.extend(batch)
-            if action == "silence":
-                silenced.extend(batch)
-            last_verify = verify
+            last_verify = verify or {}
             self._emit(
                 on_progress,
                 ApplyProgress(index, total, batch, tuple(applied), "done", action),
             )
 
-        return ApplyResult(
+        return self._ads_result(
             completed=True,
+            attempted_silence=attempted_silence,
             failed_batch=None,
-            remaining_disabled=(),
-            remaining_silenced=(),
-            rollback_verified=False,
+            failed_action=None,
+            disabled=None,
+            disable_packages=(),
             verify=last_verify or self._safe_verify(),
         )
 
@@ -438,36 +465,100 @@ class ApplyController:
         disable_packages: tuple[str, ...],
         batch: Sequence[str],
         action: str,
-        silenced: Sequence[str],
+        attempted_silence: Sequence[str],
         *,
         verify: dict | None = None,
     ) -> ApplyResult:
         disabled = self._read_disabled()
-        remaining = (
-            tuple(sorted(set(disable_packages) & disabled))
-            if disabled is not None
-            else ()
-        )
         checked = verify if verify is not None else self._safe_verify()
-        # Only a failed disable batch can be confirmed clean: there is no CLI
-        # read of the notification permission, so a silence batch stays unknown.
-        rollback_verified = (
+        result = self._ads_result(
+            completed=False,
+            attempted_silence=attempted_silence,
+            failed_batch=tuple(batch),
+            failed_action=action,
+            disabled=disabled,
+            disable_packages=disable_packages,
+            verify=checked,
+        )
+        # A failed batch is confirmed clean only when the phone was read, no
+        # selected package is still disabled or silenced, nothing is unknown,
+        # and verify passed after the CLI rolled the batch back.
+        clean = (
             verify is None
-            and action == "disable"
             and disabled is not None
-            and not remaining
-            and not silenced
+            and not result.remaining_disabled
+            and not result.silenced
+            and not result.silence_unconfirmed
             and _checks_pass(checked)
         )
-        return ApplyResult(
-            completed=False,
-            failed_batch=tuple(batch),
-            remaining_disabled=remaining,
-            remaining_silenced=tuple(silenced),
-            rollback_verified=rollback_verified,
-            verify=checked,
-            failed_action=action,
+        if clean:
+            return replace(result, rollback_verified=True)
+        return result
+
+    def _ads_result(
+        self,
+        *,
+        completed: bool,
+        attempted_silence: Sequence[str],
+        failed_batch: tuple[str, ...] | None,
+        failed_action: str | None,
+        disabled: set[str] | None,
+        disable_packages: tuple[str, ...],
+        verify: dict,
+    ) -> ApplyResult:
+        failed_silence = failed_batch if failed_action == "silence" else ()
+        silenced, regranted, unconfirmed = self._silence_truth(
+            tuple(attempted_silence), failed_silence or ()
         )
+        if completed:
+            remaining: tuple[str, ...] = ()
+            disabled_unknown = False
+        else:
+            remaining = (
+                tuple(sorted(set(disable_packages) & disabled))
+                if disabled is not None
+                else ()
+            )
+            disabled_unknown = disabled is None and bool(disable_packages)
+        return ApplyResult(
+            completed=completed,
+            failed_batch=failed_batch,
+            remaining_disabled=remaining,
+            rollback_verified=False,
+            verify=verify,
+            silenced=silenced,
+            regranted=regranted,
+            silence_unconfirmed=unconfirmed,
+            disabled_unknown=disabled_unknown,
+            failed_action=failed_action,
+        )
+
+    def _silence_truth(
+        self, attempted: tuple[str, ...], failed_batch: tuple[str, ...]
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Return (silenced, re-granted, unconfirmed) for this run's packages.
+
+        Reads the journal and ``recheck``; when either read fails the packages
+        are reported as unconfirmed, never as silenced.
+        """
+        if not attempted:
+            return (), (), ()
+        try:
+            journal = self._cli.report_json()
+            if not getattr(journal, "identified", False):
+                raise ValueError("the CLI could not identify this phone")
+            journaled = set(journal.silenced)
+            unsilenced = set(self._cli.recheck().unsilenced)
+        except Exception as error:  # noqa: BLE001 - unknown is not "silenced"
+            logging.getLogger(LOGGER_NAME).warning(
+                "ads silence read-back failed: %s", type(error).__name__
+            )
+            return (), (), attempted
+        silenced = tuple(
+            p for p in attempted if p in journaled and p not in unsilenced
+        )
+        regranted = tuple(p for p in failed_batch if p not in silenced)
+        return silenced, regranted, ()
 
     # ------------------------------------------------------------------- undo
 

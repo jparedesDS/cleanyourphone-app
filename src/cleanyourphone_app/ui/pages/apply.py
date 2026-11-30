@@ -339,14 +339,16 @@ class ApplyPage(Page):
     def _finish_done(self, *, stopped: bool) -> None:
         if self._result is None:
             return
-        silence = {pkg for pkg, action in self._changes if action == "silence"}
+        disable = {pkg for pkg, action in self._changes if action == "disable"}
         summary = ApplySummary(
             result=self._result,
             applied=tuple(self._applied),
             selected=tuple(self._selected),
             stopped=stopped,
             path="ads" if self._ads_path else "profile",
-            silenced=tuple(p for p in self._applied if p in silence),
+            disabled=tuple(p for p in self._applied if p in disable),
+            # Only what the journal confirms, never what was merely sent.
+            silenced=tuple(self._result.silenced) if self._ads_path else (),
             manual=self._manual,
         )
         self.last_summary = summary
@@ -536,12 +538,18 @@ class ApplyPage(Page):
         )
 
     def _show_failure(self, result: ApplyResult, *, plan_changed: bool) -> None:
-        key = "apply.plan_changed" if plan_changed else "apply.failed"
+        key = (
+            "apply.plan_changed"
+            if plan_changed
+            else ("apply.failed_ads" if self._ads_path else "apply.failed")
+        )
         self._error_key = key
         self.error_label.setText(self.tr(key))
         self.error_label.show()
 
-        self.remaining_label.setText(remaining_text(self.tr, result))
+        self.remaining_label.setText(
+            remaining_text(self.tr, result, ads=self._ads_path)
+        )
         self.remaining_label.show()
         self.undo_button.show()
         self.stopping_label.hide()
@@ -633,12 +641,14 @@ class ApplyPage(Page):
         self.undo_button.setAccessibleName(self.undo_button.text())
 
 
-def remaining_text(tr, result: ApplyResult) -> str:
+def remaining_text(tr, result: ApplyResult, *, ads: bool = False) -> str:
     """What the phone still has changed after a failed or stopped run.
 
-    Disabled packages come from re-reading the phone. Silenced packages are
-    the ones the CLI silenced in earlier, verified batches; a failed silence
-    batch is reported as unknown because there is no read-back for it.
+    Disabled packages come from re-reading the phone; when that read fails the
+    disabled state is always reported as unknown. On the ads path, silenced
+    packages come from the journal and ``recheck``: re-granted ones are said
+    to be on again, the rest are still silenced (and part of Undo all). A
+    silence line is only "unknown" when those reads failed.
     """
     lines: list[str] = []
     if result.remaining_disabled:
@@ -648,22 +658,28 @@ def remaining_text(tr, result: ApplyResult) -> str:
                 packages=", ".join(result.remaining_disabled),
             )
         )
-    if result.remaining_silenced:
+    if result.disabled_unknown:
+        lines.append(tr("apply.disabled_unknown"))
+    if result.regranted:
+        lines.append(
+            tr("apply.silence_regranted", packages=", ".join(result.regranted))
+        )
+    if result.silenced and not result.completed:
+        lines.append(
+            tr("apply.remaining_silenced", packages=", ".join(result.silenced))
+        )
+    if result.silence_unconfirmed:
         lines.append(
             tr(
-                "apply.remaining_silenced",
-                packages=", ".join(result.remaining_silenced),
+                "apply.silence_unknown",
+                packages=", ".join(result.silence_unconfirmed),
             )
-        )
-    if result.failed_action == "silence" and result.failed_batch:
-        lines.append(
-            tr("apply.silence_unknown", packages=", ".join(result.failed_batch))
         )
     if lines:
         return "\n".join(lines)
     if result.rollback_verified:
-        return tr("apply.rollback_verified")
-    return tr("apply.state_unknown")
+        return tr("apply.rollback_verified_ads" if ads else "apply.rollback_verified")
+    return tr("apply.state_unknown_ads" if ads else "apply.state_unknown")
 
 
 __all__ = ["ApplyPage", "remaining_text"]

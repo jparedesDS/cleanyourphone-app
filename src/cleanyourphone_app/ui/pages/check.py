@@ -129,7 +129,7 @@ class CheckPage(Page):
         form.addRow(self.connection_caption, self.connection_label)
 
         self.ads_card = QFrame(self)
-        self.ads_card.setObjectName("DocumentedNotice")
+        self.ads_card.setObjectName("AdsChoiceCard")
         ads_layout = QVBoxLayout(self.ads_card)
         ads_layout.setContentsMargins(16, 14, 16, 14)
         ads_layout.setSpacing(8)

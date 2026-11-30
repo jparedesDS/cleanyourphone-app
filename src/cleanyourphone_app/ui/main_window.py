@@ -370,6 +370,8 @@ class MainWindow(QMainWindow):
 
         self.done_page = DonePage(self.context)
         self.register_page("done", self.done_page)
+        if self.ads_review_page is not None:
+            self.ads_review_page.finished_manual.connect(self._present_done)
 
         self.blocked_page = BlockedPage(self.context)
         self.blocked_page.restart_requested.connect(self._restart_after_block)

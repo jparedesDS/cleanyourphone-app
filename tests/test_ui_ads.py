@@ -6,7 +6,12 @@ import threading
 from pathlib import Path
 
 from cleanyourphone_app.domain.apply import ApplyResult, ApplySummary
-from cleanyourphone_app.domain.models import AdsData, ProbeData
+from cleanyourphone_app.domain.models import (
+    AdsData,
+    ProbeData,
+    RecheckData,
+    ReportJournal,
+)
 from cleanyourphone_app.domain.session import SessionState, Transport
 from cleanyourphone_app.i18n.translator import Translator
 from cleanyourphone_app.services.cli import CliResult
@@ -90,6 +95,10 @@ class FakeAdsCli:
         self.list_disabled_calls = 0
         self.verify_calls = 0
         self.calls: list[str] = []
+        self.journal_silenced: set[str] = set()
+        self.skip: set[str] = set()
+        self.unsilenced: tuple[str, ...] = ()
+        self.open_release: threading.Event | None = None
 
     def ads(self, lang: str = "en") -> AdsData:
         self.ads_calls.append(lang)
@@ -97,6 +106,8 @@ class FakeAdsCli:
 
     def ads_open(self, package: str, notifications: bool = False) -> CliResult:
         self.open_calls.append((package, notifications))
+        if self.open_release is not None:
+            self.open_release.wait(3)
         args = ("ads", "open", package) + (("--notifications",) if notifications else ())
         return CliResult(args, self.open_returncode, "Opened.", "")
 
@@ -112,7 +123,17 @@ class FakeAdsCli:
         self.silence_calls.append(batch)
         self.calls.append("silence")
         code = self.silence_results.pop(0) if self.silence_results else 0
+        if code == 0:  # the CLI journals what it silenced; a failure rolls back
+            self.journal_silenced.update(p for p in batch if p not in self.skip)
         return CliResult(("silence", *batch), code, "", "")
+
+    def report_json(self) -> ReportJournal:
+        return ReportJournal(
+            identified=True, silenced=tuple(sorted(self.journal_silenced))
+        )
+
+    def recheck(self) -> RecheckData:
+        return RecheckData(unsilenced=self.unsilenced)
 
     def verify(self) -> dict:
         self.verify_calls += 1
@@ -172,7 +193,7 @@ def test_ads_review_renders_name_what_breaks_and_action(qtbot):
     assert browser.action_label.text() == "Silenciar"
     assert browser.open_button is None
     assert page.unsure_label.text() == (
-        "Si no estás seguro de alguna, desmárcala: lo que no sabemos, "
+        "Si no estás seguro de alguna, desmárcala: lo que no sabemos "
         "se queda como está."
     )
     assert msa.checkbox.accessibleName() == "MSA: Desactivar"
@@ -278,7 +299,9 @@ def test_open_on_the_phone_calls_ads_open_with_notifications(qtbot):
 
     page.apply_button.click()
 
-    assert context.session.manual_steps == (("com.mi.globalbrowser", "Mi Browser"),)
+    assert context.session.manual_steps == (
+        ("com.mi.globalbrowser", "Mi Browser", "opened"),
+    )
     assert "com.mi.globalbrowser" not in context.session.selected_packages
 
 
@@ -297,7 +320,10 @@ def test_open_on_the_phone_failure_says_how_to_do_it_by_hand(qtbot):
     assert "Ajustes > Aplicaciones > Mi Browser > Notificaciones" in (
         browser.open_status_label.text()
     )
-    assert page.opened_manual_steps() == ()
+    # A failed open is still listed on Done, with the path to do it by hand.
+    assert page.opened_manual_steps() == (
+        ("com.mi.globalbrowser", "Mi Browser", "failed"),
+    )
 
 
 def test_ads_review_load_failure_says_nothing_changed_and_retries(qtbot):
@@ -446,8 +472,15 @@ def test_apply_stops_on_the_first_failed_batch_and_shows_what_remains(qtbot):
     assert page.result.completed is False
     text = page.remaining_label.text()
     assert "com.ads.d0, com.ads.d1, com.ads.d2" in text
-    assert "siguen silenciadas: com.ads.s0" in text
-    assert "No se pudo confirmar si estas apps quedaron silenciadas: com.ads.s5" in text
+    assert (
+        "Siguen silenciadas: com.ads.s0, com.ads.s1, com.ads.s2, com.ads.s3, "
+        "com.ads.s4 (Deshacer todo las incluye)."
+    ) in text
+    assert (
+        "Las notificaciones de com.ads.s5, com.ads.s6 se volvieron a activar."
+    ) in text
+    assert "No se pudo confirmar" not in text
+    assert page.error_label.text().startswith("Un lote falló.")
     assert page.undo_button.isVisibleTo(page) is True
     assert page.next_page is None
 
@@ -507,7 +540,10 @@ class FakeUndo:
 def test_done_lists_manual_steps_apart_with_how_to_turn_them_back_on(qtbot):
     context = ready_context(
         [("com.ads.a", "disable"), ("com.ads.b", "silence")],
-        manual=[("com.mi.globalbrowser", "Mi Browser")],
+        manual=[
+            ("com.mi.globalbrowser", "Mi Browser", "opened"),
+            ("com.miui.player", "Música", "failed"),
+        ],
     )
     page = DonePage(context, controller=FakeUndo())
     qtbot.addWidget(page)
@@ -516,8 +552,12 @@ def test_done_lists_manual_steps_apart_with_how_to_turn_them_back_on(qtbot):
         applied=("com.ads.a", "com.ads.b"),
         selected=("com.ads.a", "com.ads.b"),
         path="ads",
+        disabled=("com.ads.a",),
         silenced=("com.ads.b",),
-        manual=(("com.mi.globalbrowser", "Mi Browser"),),
+        manual=(
+            ("com.mi.globalbrowser", "Mi Browser", "opened"),
+            ("com.miui.player", "Música", "failed"),
+        ),
     )
 
     page.show_summary(summary)
@@ -525,9 +565,19 @@ def test_done_lists_manual_steps_apart_with_how_to_turn_them_back_on(qtbot):
 
     assert page.count_label.text() == "Apps desactivadas: 1. Apps silenciadas: 1."
     assert page.manual_card.isVisibleTo(page) is True
-    assert page.manual_title_label.text() == "Lo desactivaste tú"
-    assert "Mi Browser (com.mi.globalbrowser)" in page.manual_list_label.text()
-    assert "Deshacer todo no las incluye" in page.manual_how_label.text()
+    assert page.manual_card.objectName() == "ManualStepsCard"
+    assert page.manual_title_label.text() == "Pasos que hiciste en el móvil"
+    listed = page.manual_list_label.text()
+    assert "Mi Browser (com.mi.globalbrowser): pantalla abierta en el móvil." in listed
+    assert (
+        "Música (com.miui.player): no se pudo abrir. Hazlo tú: "
+        "Ajustes > Aplicaciones > Música > Notificaciones."
+    ) in listed
+    how = page.manual_how_label.text()
+    assert how.startswith(
+        "Abriste estas pantallas en el móvil. Si apagaste ahí sus notificaciones, "
+        "la app no las cambió y Deshacer todo no las incluye. Para volver a activarlas:"
+    )
     assert "Notificaciones" in page.manual_how_label.text()
     # The manual step is never presented as one of the app's changes.
     assert "com.mi.globalbrowser" not in page.count_label.text()
@@ -572,5 +622,215 @@ def test_full_ads_flow_from_review_to_done_on_android_11(qtbot):
     assert cli.silence_calls == []
     assert cli.disable_calls == [("com.miui.msa.global", "com.miui.analytics")]
     assert done.summary is not None
-    assert done.summary.manual == (("com.mi.globalbrowser", "Mi Browser"),)
+    assert done.summary.manual == (
+        ("com.mi.globalbrowser", "Mi Browser", "opened"),
+    )
     assert done.count_label.text() == "Apps desactivadas: 2. Apps silenciadas: 0."
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1: tell the truth about silence and finish manual-only phones
+# ---------------------------------------------------------------------------
+
+
+def test_skip_only_silence_counts_zero_silenced_on_done(qtbot):
+    cli = FakeAdsCli()
+    cli.skip = {"com.ads.s0"}  # permission was not granted: the CLI skips it
+    context = ready_context([("com.ads.d0", "disable"), ("com.ads.s0", "silence")])
+    page = ApplyPage(context, cli)
+    done = DonePage(context, controller=FakeUndo())
+    for widget in (page, done):
+        qtbot.addWidget(widget)
+    page.completed.connect(done.show_summary)
+    page.show()
+
+    page.apply()
+    wait_done(qtbot, page)
+
+    assert cli.silence_calls == [("com.ads.s0",)]
+    assert page.last_summary.silenced == ()
+    assert done.count_label.text() == "Apps desactivadas: 1. Apps silenciadas: 0."
+
+
+def test_recheck_unsilenced_is_never_counted_as_silenced(qtbot):
+    cli = FakeAdsCli()
+    cli.unsilenced = ("com.ads.s1",)
+    context = ready_context([("com.ads.s0", "silence"), ("com.ads.s1", "silence")])
+    page = ApplyPage(context, cli)
+    qtbot.addWidget(page)
+    page.show()
+
+    page.apply()
+    wait_done(qtbot, page)
+
+    assert page.last_summary.silenced == ("com.ads.s0",)
+
+
+def test_unreadable_disabled_list_is_always_said_even_with_silence_lines(qtbot):
+    class NoListCli(FakeAdsCli):
+        def list_disabled(self):
+            raise RuntimeError("adb gone")
+
+    cli = NoListCli()
+    cli.silence_results = [0, 1]
+    changes = [("com.ads.d0", "disable")] + [
+        (f"com.ads.s{i}", "silence") for i in range(7)
+    ]
+    page = ApplyPage(ready_context(changes), cli)
+    qtbot.addWidget(page)
+    page.show()
+
+    page.apply()
+    wait_done(qtbot, page)
+
+    text = page.remaining_label.text()
+    assert "No se pudo leer qué apps siguen desactivadas." in text
+    assert "Siguen silenciadas: com.ads.s0" in text
+    assert "se volvieron a activar" in text
+
+
+def test_silence_read_back_failure_keeps_a_state_unknown_line_on_done(qtbot):
+    class NoReportCli(FakeAdsCli):
+        def report_json(self):
+            raise RuntimeError("report failed")
+
+    cli = NoReportCli()
+    context = ready_context([("com.ads.s0", "silence")])
+    page = ApplyPage(context, cli)
+    done = DonePage(context, controller=FakeUndo())
+    for widget in (page, done):
+        qtbot.addWidget(widget)
+    page.completed.connect(done.show_summary)
+    page.show()
+    done.show()
+
+    page.apply()
+    wait_done(qtbot, page)
+
+    assert done.count_label.text() == "Apps desactivadas: 0. Apps silenciadas: 0."
+    assert done.remaining_label.isVisibleTo(done) is True
+    assert "No se pudo confirmar si estas apps quedaron silenciadas: com.ads.s0" in (
+        done.remaining_label.text()
+    )
+
+
+def manual_only_payload() -> dict:
+    payload = ads_payload(silence_supported=False)
+    payload["rows"] = [row for row in payload["rows"] if row["action"] == "silence"]
+    payload["rows"].append(
+        {
+            "package": "com.miui.player",
+            "kind": "spam",
+            "action": "silence",
+            "name": "Música",
+            "what": "Reproductor que manda promociones.",
+            "breaks": "Dejas de recibir sus notificaciones.",
+        }
+    )
+    return payload
+
+
+def test_manual_only_phone_offers_finish_and_shows_a_non_applying_done(qtbot):
+    cli = FakeAdsCli(manual_only_payload())
+    context = ads_context("es", sdk=30)
+    page = AdsReviewPage(context, cli)
+    done = DonePage(context, controller=FakeUndo())
+    for widget in (page, done):
+        qtbot.addWidget(widget)
+    page.finished_manual.connect(done.show_summary)
+    page.show()
+    load(qtbot, page)
+
+    assert page.manual_only is True
+    assert page.manual_only_label.text().startswith(
+        "Aquí no hay nada que la app cambie; haz los pasos en el móvil"
+    )
+    assert page.manual_only_label.isVisibleTo(page) is True
+    assert page.finish_button.text() == "Terminar"
+    assert page.finish_button.isVisibleTo(page) is True
+    assert page.finish_button.property("primary") is True
+    assert page.apply_button.isVisibleTo(page) is False
+
+    page.row_widgets["com.mi.globalbrowser"].open_button.click()
+    qtbot.waitUntil(lambda: page.finish_button.isEnabled(), timeout=3000)
+    qtbot.waitUntil(lambda: page.opened_manual_steps() != (), timeout=3000)
+    page.finish_button.click()
+
+    assert page.next_page == "done"
+    assert cli.disable_calls == [] and cli.silence_calls == []
+    assert context.session.can_apply() is False
+    assert done.summary.manual_only is True
+    assert done.summary.manual == (
+        ("com.mi.globalbrowser", "Mi Browser", "opened"),
+        ("com.miui.player", "Música", "pending"),
+    )
+    done.show()
+    assert done.body_label.text().startswith("La app no cambió nada en el móvil.")
+    assert done.count_label.isVisibleTo(done) is False
+    assert done.undo_button.isVisibleTo(done) is False
+    assert done.manual_card.isVisibleTo(done) is True
+    assert "Música (com.miui.player): hazlo tú" in done.manual_list_label.text()
+
+
+def test_apply_waits_while_an_open_on_the_phone_is_in_flight(qtbot):
+    cli = FakeAdsCli(ads_payload(silence_supported=False))
+    cli.open_release = threading.Event()
+    context = ads_context("es", sdk=30)
+    page = AdsReviewPage(context, cli)
+    qtbot.addWidget(page)
+    load(qtbot, page)
+    assert page.apply_button.isEnabled() is True
+
+    page.row_widgets["com.mi.globalbrowser"].open_button.click()
+    qtbot.waitUntil(lambda: cli.open_calls != [], timeout=3000)
+
+    assert page.apply_button.isEnabled() is False
+    page._continue_to_apply()
+    assert page.next_page is None
+
+    cli.open_release.set()
+    qtbot.waitUntil(lambda: page.apply_button.isEnabled(), timeout=3000)
+    page.apply_button.click()
+
+    assert page.next_page == "apply"
+    assert context.session.manual_steps == (
+        ("com.mi.globalbrowser", "Mi Browser", "opened"),
+    )
+
+
+def test_ads_and_manual_cards_have_their_own_style(qtbot):
+    from cleanyourphone_app.ui.pages.check import CheckPage
+
+    check = CheckPage(ads_context("es"))
+    done = DonePage(ads_context("es"), controller=FakeUndo())
+    for widget in (check, done):
+        qtbot.addWidget(widget)
+    assert check.ads_card.objectName() == "AdsChoiceCard"
+    assert done.manual_card.objectName() == "ManualStepsCard"
+    assert check.ads_button.text() == "Revisar anuncios y spam"
+    assert check.ads_body_label.text().endswith(
+        "Lo que cambie la app se puede volver a activar con Deshacer todo."
+    )
+
+
+def test_window_shows_a_manual_only_finish_on_done(qtbot):
+    from cleanyourphone_app.ui.main_window import MainWindow
+
+    window = MainWindow(ads_context("es", sdk=30))
+    qtbot.addWidget(window)
+    window._ensure_real_pages()
+    summary = ApplySummary(
+        result=ApplyResult(completed=True),
+        applied=(),
+        selected=(),
+        path="ads",
+        manual=(("com.miui.player", "Música", "pending"),),
+        manual_only=True,
+    )
+
+    window.ads_review_page.finished_manual.emit(summary)
+    window.ads_review_page._go("done")
+
+    assert window.done_page.summary is summary
+    assert window.current_page_name == "done"
+    assert window.current_step == "done"

@@ -7,8 +7,18 @@ from pathlib import Path
 
 import pytest
 
-from cleanyourphone_app.domain.apply import ApplyController, ApplyProgress, ApplyResult
-from cleanyourphone_app.domain.models import PlanData, PlanRow
+from cleanyourphone_app.domain.apply import (
+    ApplyController,
+    ApplyProgress,
+    ApplyResult,
+    ads_batches,
+)
+from cleanyourphone_app.domain.models import (
+    PlanData,
+    PlanRow,
+    RecheckData,
+    ReportJournal,
+)
 from cleanyourphone_app.services.cli import CliResult
 
 BACKUP = Path("C:/backup/20260101_120000")
@@ -739,18 +749,51 @@ def test_apply_result_is_frozen():
 
 
 class FakeAdsApplyCli(FakeApplyCli):
+    """Adds ``silence`` and the two read-backs: the journal and ``recheck``.
+
+    By default the journal records every package a successful ``silence``
+    call was given, like the real CLI when each permission was granted.
+    ``skip`` lists packages the CLI skips (permission already denied), and a
+    failed silence call is rolled back, so it records nothing.
+    """
+
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.silence_calls: list[tuple[str, ...]] = []
         self.silence_results: list[int] = []
+        self.journal_silenced: set[str] = set()
+        self.skip: set[str] = set()
+        self.unsilenced: tuple[str, ...] = ()
+        self.report_error: Exception | None = None
+        self.recheck_error: Exception | None = None
+        self.identified = True
+        self.report_calls = 0
+        self.recheck_calls = 0
 
     def silence(self, packages) -> CliResult:
         batch = tuple(packages)
         self.silence_calls.append(batch)
         returncode = self.silence_results.pop(0) if self.silence_results else 0
+        if returncode == 0:
+            self.journal_silenced.update(p for p in batch if p not in self.skip)
         result = CliResult(("silence", *batch), returncode, "", "")
         self.calls.append(result)
         return result
+
+    def report_json(self) -> ReportJournal:
+        self.report_calls += 1
+        if self.report_error is not None:
+            raise self.report_error
+        return ReportJournal(
+            identified=self.identified,
+            silenced=tuple(sorted(self.journal_silenced)),
+        )
+
+    def recheck(self) -> RecheckData:
+        self.recheck_calls += 1
+        if self.recheck_error is not None:
+            raise self.recheck_error
+        return RecheckData(unsilenced=self.unsilenced)
 
 
 def ads_changes(disable: int, silence: int) -> list[tuple[str, str]]:
@@ -760,8 +803,6 @@ def ads_changes(disable: int, silence: int) -> list[tuple[str, str]]:
 
 
 def test_ads_batches_split_by_action_and_size():
-    from cleanyourphone_app.domain.apply import ads_batches
-
     changes = [("s0", "silence"), *ads_changes(7, 0), ("s1", "silence")]
     assert ads_batches(changes) == [
         ("disable", ("d0", "d1", "d2", "d3", "d4")),
@@ -771,8 +812,6 @@ def test_ads_batches_split_by_action_and_size():
 
 
 def test_ads_batches_never_accept_an_unknown_action():
-    from cleanyourphone_app.domain.apply import ads_batches
-
     with pytest.raises(ValueError):
         ads_batches([("a", "disable"), ("b", "uninstall")])
 
@@ -798,6 +837,59 @@ def test_run_ads_sends_disable_and_silence_in_batches_of_five_and_verifies_each(
         "silence",
     ]
     assert progress[-1].completed == tuple(p for p, _a in ads_changes(6, 7))
+    assert result.silenced == tuple(f"s{i}" for i in range(7))
+    assert cli.report_calls == 1 and cli.recheck_calls == 1
+
+
+def test_run_ads_without_silence_rows_never_reads_the_journal():
+    cli = FakeAdsApplyCli()
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(3, 0))
+    assert result.completed is True
+    assert result.silenced == ()
+    assert cli.report_calls == 0 and cli.recheck_calls == 0
+
+
+def test_run_ads_skip_only_silence_counts_zero_silenced():
+    cli = FakeAdsApplyCli()
+    cli.skip = {"s0", "s1"}  # permission already denied: the CLI skips them
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(1, 2))
+
+    assert result.completed is True
+    assert result.silenced == ()
+    assert result.silence_unconfirmed == ()
+
+
+def test_run_ads_does_not_count_a_package_recheck_finds_granted_again():
+    cli = FakeAdsApplyCli()
+    cli.unsilenced = ("s1",)
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 3))
+    assert result.silenced == ("s0", "s2")
+
+
+def test_run_ads_never_counts_a_package_from_an_earlier_run_it_did_not_send():
+    cli = FakeAdsApplyCli()
+    cli.journal_silenced = {"old.app"}
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 1))
+    assert result.silenced == ("s0",)
+
+
+def test_run_ads_read_back_failure_reports_unconfirmed_never_silenced():
+    cli = FakeAdsApplyCli()
+    cli.report_error = RuntimeError("report failed")
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 2))
+    assert result.completed is True
+    assert result.silenced == ()
+    assert result.silence_unconfirmed == ("s0", "s1")
+
+    cli = FakeAdsApplyCli()
+    cli.recheck_error = RuntimeError("recheck failed")
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 1))
+    assert result.silence_unconfirmed == ("s0",)
+
+    cli = FakeAdsApplyCli()
+    cli.identified = False
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 1))
+    assert result.silence_unconfirmed == ("s0",)
 
 
 def test_run_ads_stops_on_the_first_failed_batch_and_rereads_the_phone():
@@ -812,12 +904,14 @@ def test_run_ads_stops_on_the_first_failed_batch_and_rereads_the_phone():
     assert result.failed_batch == ("d5", "d6")
     assert result.failed_action == "disable"
     assert result.remaining_disabled == ("d0", "d1", "d2", "d3", "d4")
-    assert result.remaining_silenced == ()
+    assert result.disabled_unknown is False
+    assert result.silenced == ()
     assert result.rollback_verified is False
     assert cli.silence_calls == []  # nothing after the failure
+    assert cli.report_calls == 0  # no silence batch was sent
 
 
-def test_run_ads_failed_silence_batch_keeps_the_disabled_and_is_never_verified_clean():
+def test_run_ads_failed_silence_batch_reports_regranted_and_still_silenced():
     cli = FakeAdsApplyCli()
     cli.silence_results = [0, 1]
     cli.list_disabled_result = {"d0"}
@@ -829,7 +923,32 @@ def test_run_ads_failed_silence_batch_keeps_the_disabled_and_is_never_verified_c
     assert result.failed_action == "silence"
     assert result.failed_batch == ("s5", "s6")
     assert result.remaining_disabled == ("d0",)
-    assert result.remaining_silenced == ("s0", "s1", "s2", "s3", "s4")
+    # The CLI rolled the failed batch back: those are on again.
+    assert result.regranted == ("s5", "s6")
+    assert result.silenced == ("s0", "s1", "s2", "s3", "s4")
+    assert result.silence_unconfirmed == ()
+    assert result.rollback_verified is False
+
+
+def test_run_ads_failed_silence_batch_with_a_clean_rollback_is_verified():
+    cli = FakeAdsApplyCli()
+    cli.silence_results = [1]
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(0, 2))
+    assert result.regranted == ("s0", "s1")
+    assert result.silenced == ()
+    assert result.rollback_verified is True
+
+
+def test_run_ads_unreadable_disabled_list_after_a_failed_silence_batch():
+    cli = FakeAdsApplyCli()
+    cli.silence_results = [0, 1]
+    cli.list_disabled_error = RuntimeError("adb gone")
+    result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(2, 7))
+
+    assert result.completed is False
+    assert result.disabled_unknown is True
+    assert result.remaining_disabled == ()
+    assert result.silenced == ("s0", "s1", "s2", "s3", "s4")
     assert result.rollback_verified is False
 
 

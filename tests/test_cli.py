@@ -1248,3 +1248,31 @@ def test_serial_prefix_applies_to_wave_a_commands(client, fake_log):
     client.set_serial("abc123")
     client.recheck()
     assert fake_log.last_args()[:3] == ["--serial", "abc123", "--json"]
+
+
+def test_report_json_reads_the_journal_after_the_written_line(client, fake_log):
+    journal = client.report_json()
+    assert fake_log.last_args() == ["--json", "report"]
+    assert journal.identified is True
+    assert journal.packages == ("com.miui.msa.global",)
+    assert journal.silenced == ("com.facebook.system",)
+
+
+def test_report_json_accepts_a_failed_verify_exit(base_env):
+    journal = make_client(base_env, FAKE_CLI_REPORT_EXIT="1").report_json()
+    assert journal.silenced == ("com.facebook.system",)
+
+
+def test_report_json_rejects_exit_two_and_bad_payloads(base_env):
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_REPORT_EXIT="2").report_json()
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_REPORT_JSON='{"silenced": {}}').report_json()
+    with pytest.raises(CliProtocolError):
+        make_client(base_env, FAKE_CLI_INVALID_JSON="1").report_json()
+
+
+def test_report_json_unidentified_phone_has_unknown_sections(base_env):
+    payload = '{"identified": false, "packages": {}, "silenced": {}}'
+    journal = make_client(base_env, FAKE_CLI_REPORT_JSON=payload).report_json()
+    assert journal.identified is False
