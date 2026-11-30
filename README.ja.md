@@ -171,6 +171,18 @@ python -m cleanyourphone_app --version
 - **プロファイル:** <https://github.com/jparedesDS/cleanyourphone/tree/main/profiles>
 - **安全性:** <https://github.com/jparedesDS/cleanyourphone/blob/main/docs/SAFETY.md>
 
+## ❤️ サポート
+
+このプロジェクトが役に立ったら、Ko-fi または Buy Me a Coffee で活動を支援できます ☕
+
+<a href="https://ko-fi.com/jparedesds" target="_blank"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support me on Ko-fi" width="222"/></a> <a href="https://buymeacoffee.com/jparedesds" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="200"/></a>
+
 ## ライセンス
 
 MIT。[LICENSE](LICENSE) を参照。サードパーティの通知は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にあります。
+
+---
+
+<div align="center">
+  <sub>Built and maintained by <a href="https://github.com/jparedesDS">jparedesDS</a> · <a href="https://huggingface.co/jparedesDS">Hugging Face</a> · <a href="https://jparedesds.com/">jparedesds.com</a></sub>
+</div>

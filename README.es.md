@@ -217,7 +217,19 @@ la suite `0.2.3` es **533 superados, 6 omitidos**.
 - **Perfiles:** <https://github.com/jparedesDS/cleanyourphone/tree/main/profiles>
 - **Seguridad:** <https://github.com/jparedesDS/cleanyourphone/blob/main/docs/SAFETY.md>
 
+## ❤️ Apoya el proyecto
+
+Si este proyecto te resulta útil, puedes apoyar mi trabajo en Ko-fi o Buy Me a Coffee ☕
+
+<a href="https://ko-fi.com/jparedesds" target="_blank"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support me on Ko-fi" width="222"/></a> <a href="https://buymeacoffee.com/jparedesds" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="200"/></a>
+
 ## Licencia
 
 MIT. Ver [LICENSE](LICENSE). Los avisos de terceros están en
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+---
+
+<div align="center">
+  <sub>Creado y mantenido por <a href="https://github.com/jparedesDS">jparedesDS</a> · <a href="https://huggingface.co/jparedesDS">Hugging Face</a> · <a href="https://jparedesds.com/">jparedesds.com</a></sub>
+</div>

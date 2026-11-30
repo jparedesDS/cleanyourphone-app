@@ -222,7 +222,19 @@ publié pour `0.2.3` est **533 tests réussis, 6 ignorés**.
 - **Profils :** <https://github.com/jparedesDS/cleanyourphone/tree/main/profiles>
 - **Sécurité :** <https://github.com/jparedesDS/cleanyourphone/blob/main/docs/SAFETY.md>
 
+## ❤️ Soutenir
+
+Si ce projet vous est utile, vous pouvez soutenir mon travail sur Ko-fi ou Buy Me a Coffee ☕
+
+<a href="https://ko-fi.com/jparedesds" target="_blank"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support me on Ko-fi" width="222"/></a> <a href="https://buymeacoffee.com/jparedesds" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="200"/></a>
+
 ## Licence
 
 MIT. Voir [LICENSE](LICENSE). Les mentions tierces sont dans
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+---
+
+<div align="center">
+  <sub>Built and maintained by <a href="https://github.com/jparedesDS">jparedesDS</a> · <a href="https://huggingface.co/jparedesDS">Hugging Face</a> · <a href="https://jparedesds.com/">jparedesds.com</a></sub>
+</div>

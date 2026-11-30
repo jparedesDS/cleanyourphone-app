@@ -214,7 +214,19 @@ python -m cleanyourphone_app --version
 - **프로필:** <https://github.com/jparedesDS/cleanyourphone/tree/main/profiles>
 - **안전:** <https://github.com/jparedesDS/cleanyourphone/blob/main/docs/SAFETY.md>
 
+## ❤️ 후원
+
+이 프로젝트가 도움이 되었다면 Ko-fi 또는 Buy Me a Coffee에서 제 작업을 후원할 수 있습니다 ☕
+
+<a href="https://ko-fi.com/jparedesds" target="_blank"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support me on Ko-fi" width="222"/></a> <a href="https://buymeacoffee.com/jparedesds" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="200"/></a>
+
 ## 라이선스
 
 MIT. [LICENSE](LICENSE)를 참고하세요. 서드파티 고지는
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.
+
+---
+
+<div align="center">
+  <sub>Built and maintained by <a href="https://github.com/jparedesDS">jparedesDS</a> · <a href="https://huggingface.co/jparedesDS">Hugging Face</a> · <a href="https://jparedesds.com/">jparedesds.com</a></sub>
+</div>

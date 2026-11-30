@@ -221,7 +221,19 @@ di feedback, il consenso al feedback e i testi dell'interfaccia. Il risultato pu
 - **Profili:** <https://github.com/jparedesDS/cleanyourphone/tree/main/profiles>
 - **Sicurezza:** <https://github.com/jparedesDS/cleanyourphone/blob/main/docs/SAFETY.md>
 
+## ❤️ Supporto
+
+Se questo progetto ti è utile, puoi sostenere il mio lavoro su Ko-fi o Buy Me a Coffee ☕
+
+<a href="https://ko-fi.com/jparedesds" target="_blank"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=6" alt="Support me on Ko-fi" width="222"/></a> <a href="https://buymeacoffee.com/jparedesds" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="200"/></a>
+
 ## Licenza
 
 MIT. Vedi [LICENSE](LICENSE). Le note di terze parti sono in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+---
+
+<div align="center">
+  <sub>Built and maintained by <a href="https://github.com/jparedesDS">jparedesDS</a> · <a href="https://huggingface.co/jparedesDS">Hugging Face</a> · <a href="https://jparedesds.com/">jparedesds.com</a></sub>
+</div>
