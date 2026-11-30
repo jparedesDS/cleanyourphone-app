@@ -13,6 +13,11 @@ confirmation) and apps the system turned back on (a backup, then
 ``reapply``). ``reapply`` is never offered while a search is in progress, and
 is dropped when a search starts. Banner writes take the same phone-write lock
 as every page (``context.write_lock``), so two writes never run at once.
+
+The common path (wave B) goes Check -> Backup -> common review -> Apply. After
+the first batch and an ``ok`` test restart, Apply hands over to the restart
+check: "Todo bien" returns to Apply for the rest; "Algo falla" ends the round
+on Done and then starts Undo's preview or opens the search wizard.
 """
 
 from __future__ import annotations
@@ -62,10 +67,12 @@ from cleanyourphone_app.ui.pages.backup import BackupPage
 from cleanyourphone_app.ui.pages.bisect import BisectPage
 from cleanyourphone_app.ui.pages.blocked import SAFETY_DOCS_URL, BlockedPage
 from cleanyourphone_app.ui.pages.check import CheckPage
+from cleanyourphone_app.ui.pages.common_review import CommonReviewPage
 from cleanyourphone_app.ui.pages.connect import ConnectPage, transport_for
 from cleanyourphone_app.ui.pages.done import DonePage
 from cleanyourphone_app.ui.pages.guides import GuidesPage
 from cleanyourphone_app.ui.pages.import_review import ImportReviewPage
+from cleanyourphone_app.ui.pages.restart_check import RestartCheckPage
 from cleanyourphone_app.ui.pages.review import ReviewPage
 from cleanyourphone_app.ui.pages.setup import SetupPage
 from cleanyourphone_app.ui.pages.welcome import WelcomePage
@@ -88,6 +95,8 @@ FLOW_PAGES: tuple[str, ...] = (
 PAGE_NAMES: tuple[str, ...] = (
     *FLOW_PAGES,
     "ads_review",
+    "common_review",
+    "restart_check",
     "import_review",
     "guides",
     "bisect",
@@ -109,8 +118,10 @@ STEP_FOR_PAGE: dict[str, str] = {
     "backup": "backup",
     "review": "review",
     "ads_review": "review",
+    "common_review": "review",
     "import_review": "review",
     "apply": "apply",
+    "restart_check": "apply",
     "done": "done",
     "guides": "done",
     "setup": "welcome",
@@ -179,6 +190,8 @@ class MainWindow(QMainWindow):
         self.backup_page: BackupPage | None = None
         self.review_page: ReviewPage | None = None
         self.ads_review_page: AdsReviewPage | None = None
+        self.common_review_page: CommonReviewPage | None = None
+        self.restart_check_page: RestartCheckPage | None = None
         self.guides_page: GuidesPage | None = None
         self._current_page = "welcome"
         self._guides_return = "done"
@@ -428,10 +441,20 @@ class MainWindow(QMainWindow):
         self.ads_review_page = AdsReviewPage(self.context)
         self.register_page("ads_review", self.ads_review_page)
 
+        self.common_review_page = CommonReviewPage(self.context)
+        self.register_page("common_review", self.common_review_page)
+
         self.apply_page = ApplyPage(self.context)
         self.apply_page.completed.connect(self._present_done)
         self.review_page.ads_selected.connect(self.apply_page.set_ads_provider)
         self.register_page("apply", self.apply_page)
+
+        self.restart_check_page = RestartCheckPage(self.context)
+        self.apply_page.restart_check_needed.connect(self.restart_check_page.begin)
+        self.restart_check_page.all_good.connect(self._restart_all_good)
+        self.restart_check_page.undo_requested.connect(self._restart_undo)
+        self.restart_check_page.search_requested.connect(self._restart_search)
+        self.register_page("restart_check", self.restart_check_page)
 
         self.done_page = DonePage(self.context)
         self.done_page.import_loaded.connect(self._show_import)
@@ -462,6 +485,28 @@ class MainWindow(QMainWindow):
         self.setup_page = SetupPage(self.context, on_ready=self.start_flow)
         self.register_page("setup", self.setup_page)
         self._real_pages = True
+
+    # ------------------------------------------------- common test restart
+
+    def _restart_all_good(self) -> None:
+        """"Todo bien": Apply runs the remaining batches of the round."""
+        if self.apply_page is None:
+            return
+        self.show_page("apply")
+        self.apply_page.continue_common()
+
+    def _restart_undo(self) -> None:
+        """"Algo falla" -> Undo: end the round on Done, then preview Undo."""
+        if self.apply_page is None or not self.apply_page.stop_common():
+            return
+        if self.done_page is not None:
+            self.done_page.start_undo()
+
+    def _restart_search(self) -> None:
+        """"Algo falla" -> search: end the round on Done, then the wizard."""
+        if self.apply_page is None or not self.apply_page.stop_common():
+            return
+        self.show_page("bisect")
 
     def _open_connect(self, mode: str) -> None:
         if self.connect_page is None:
@@ -1057,8 +1102,10 @@ class MainWindow(QMainWindow):
             self.backup_page,
             self.review_page,
             self.ads_review_page,
+            self.common_review_page,
             self.guides_page,
             self.apply_page,
+            self.restart_check_page,
             self.done_page,
             self.import_review_page,
             self.bisect_page,
@@ -1131,6 +1178,7 @@ class MainWindow(QMainWindow):
             self.backup_page,
             self.review_page,
             self.ads_review_page,
+            self.common_review_page,
             self.guides_page,
             self.apply_page,
             self.done_page,

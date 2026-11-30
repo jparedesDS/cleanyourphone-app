@@ -703,7 +703,15 @@ class ImportPlan:
         )
 
 
-REBOOT_STATUSES = ("ok", "verify_failed", "offline", "unauthorized", "wifi_dropped", "timeout")
+REBOOT_STATUSES = (
+    "ok",
+    "verify_failed",
+    "offline",
+    "unauthorized",
+    "wifi_dropped",
+    "timeout",
+    "different_phone",  # CLI 0.6.0: another adb.device_key came back
+)
 
 
 @dataclass(frozen=True)

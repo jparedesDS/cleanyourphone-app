@@ -11,11 +11,13 @@ from cleanyourphone_app.domain.apply import (
     ApplyController,
     ApplyProgress,
     ApplyResult,
+    CommonRound,
     ads_batches,
 )
 from cleanyourphone_app.domain.models import (
     PlanData,
     PlanRow,
+    RebootResult,
     RecheckData,
     ReportJournal,
 )
@@ -1048,3 +1050,206 @@ def test_run_ads_unreadable_disabled_list_before_the_run_sends_everything():
     result = ApplyController(cli, backup=BACKUP).run_ads(ads_changes(2, 0))
     assert cli.disable_calls == [("d0", "d1")]
     assert result.already_disabled == ()
+
+
+# ---------------------------------------------------------------------------
+# Wave B: the common round (first batch, test restart, then the rest)
+# ---------------------------------------------------------------------------
+
+
+class FakeCommonCli(FakeApplyCli):
+    """``disable`` really turns apps off; ``reboot_wait`` returns a status.
+
+    ``reenabled_at_restart`` lists apps the phone turns back on by itself at
+    the restart, so the true count can differ from what was sent.
+    """
+
+    def __init__(self, status: str = "ok", **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.status = status
+        self.reboot_calls = 0
+        self.reboot_error: Exception | None = None
+        self.reenabled_at_restart: set[str] = set()
+
+    def disable(self, packages) -> CliResult:
+        result = super().disable(packages)
+        if result.returncode == 0:
+            self.list_disabled_result.update(result.args[1:])
+        return result
+
+    def reboot_wait(self, timeout: int = 180) -> RebootResult:
+        self.reboot_calls += 1
+        self.calls.append(CliResult(("--json", "reboot", "--wait"), 0, "", ""))
+        if self.reboot_error is not None:
+            raise self.reboot_error
+        self.list_disabled_result -= self.reenabled_at_restart
+        return RebootResult(status=self.status, message=f"cli says {self.status}")
+
+
+def common_selection(count: int) -> tuple[str, ...]:
+    return tuple(f"com.common.p{index}" for index in range(1, count + 1))
+
+
+def test_restart_check_after_first_batch():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    progress: list[ApplyProgress] = []
+
+    result = round_.first(on_progress=progress.append)
+
+    # Only the first batch (at most five) is sent, verified, then the phone
+    # restarts once and the round waits for the person's answer.
+    assert cli.disable_calls == [common_selection(5)]
+    assert cli.reboot_calls == 1
+    names = [call.args[:2] for call in cli.calls]
+    assert names.index(("--json", "verify")) < names.index(("--json", "reboot"))
+    assert result.awaiting_restart_check is True
+    assert result.restart_status == "ok"
+    assert result.completed is False
+    assert result.disabled_now == common_selection(5)
+    assert round_.total_batches == 3
+    assert [p.phase for p in progress] == ["started", "done", "restarting"]
+    assert all(len(batch) <= 5 for batch in cli.disable_calls)
+
+
+def test_all_good_runs_the_rest():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+    progress: list[ApplyProgress] = []
+
+    result = round_.rest(on_progress=progress.append)
+
+    assert cli.disable_calls == [
+        common_selection(12)[0:5],
+        common_selection(12)[5:10],
+        common_selection(12)[10:12],
+    ]
+    assert cli.reboot_calls == 1
+    assert result.completed is True
+    assert result.disabled_now == common_selection(12)
+    assert [p.batch_index for p in progress if p.phase == "done"] == [2, 3]
+    assert {p.total_batches for p in progress} == {3}
+
+
+def test_rest_needs_an_ok_restart_first():
+    cli = FakeCommonCli(status="timeout")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(7))
+    round_.first()
+    with pytest.raises(RuntimeError):
+        round_.rest()
+    assert len(cli.disable_calls) == 1
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["timeout", "unauthorized", "wifi_dropped", "different_phone", "verify_failed"],
+)
+def test_restart_failure_stops_the_round(status):
+    cli = FakeCommonCli(status=status)
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.awaiting_restart_check is False
+    assert result.completed is False
+    assert result.restart_status == status
+    assert result.restart_message == f"cli says {status}"
+    assert cli.disable_calls == [common_selection(5)]
+    assert round_.can_continue is False
+
+
+def test_restart_that_raises_stops_the_round():
+    cli = FakeCommonCli()
+    cli.reboot_error = RuntimeError("sidecar died")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.restart_status == "unknown"
+    assert result.awaiting_restart_check is False
+    assert len(cli.disable_calls) == 1
+
+
+def test_changed_device_key_stops_the_round():
+    # The CLI compares adb.device_key before and after the restart and says
+    # ``different_phone``: nothing more may be sent to this phone.
+    cli = FakeCommonCli(status="different_phone")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(10))
+
+    result = round_.first()
+
+    assert result.restart_status == "different_phone"
+    assert result.awaiting_restart_check is False
+    assert cli.disable_calls == [common_selection(5)]
+    with pytest.raises(RuntimeError):
+        round_.rest()
+    assert cli.disable_calls == [common_selection(5)]
+
+
+def test_done_counts_true():
+    cli = FakeCommonCli()
+    # One app was already off before the round; one comes back on by itself
+    # at the restart. Neither counts as turned off by this round.
+    cli.list_disabled_result = {"com.common.p2"}
+    cli.reenabled_at_restart = {"com.common.p3"}
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(7))
+
+    first = round_.first()
+    assert first.already_disabled == ("com.common.p2",)
+    assert "com.common.p2" not in cli.disable_calls[0]
+    assert first.disabled_now == (
+        "com.common.p1",
+        "com.common.p4",
+        "com.common.p5",
+        "com.common.p6",
+    )
+
+    result = round_.rest()
+    assert cli.disable_calls[1] == ("com.common.p7",)
+    assert result.completed is True
+    assert result.disabled_now == (
+        "com.common.p1",
+        "com.common.p4",
+        "com.common.p5",
+        "com.common.p6",
+        "com.common.p7",
+    )
+
+
+def test_done_count_is_unknown_when_the_phone_cannot_be_read():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(3))
+    round_.first()
+    cli.list_disabled_error = RuntimeError("adb gone")
+
+    result = round_.rest()
+
+    assert result.disabled_now == ()
+    assert result.disabled_unknown is True
+
+
+def test_common_failed_first_batch_never_restarts():
+    cli = FakeCommonCli()
+    cli.disable_results = [1]
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(7))
+
+    result = round_.first()
+
+    assert cli.reboot_calls == 0
+    assert result.failed_batch == common_selection(5)
+    assert result.awaiting_restart_check is False
+    assert round_.can_continue is False
+
+
+def test_common_stop_between_batches_sends_nothing_more():
+    cli = FakeCommonCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+
+    result = round_.rest(should_stop=lambda: True)
+
+    assert len(cli.disable_calls) == 1
+    assert result.completed is False
+    assert result.failed_batch is None
+    assert result.disabled_now == common_selection(5)

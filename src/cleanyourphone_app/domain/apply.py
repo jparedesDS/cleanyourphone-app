@@ -16,6 +16,14 @@ The ads path ("only ads and spam") has its own entry point, :meth:`run_ads`.
 It takes ``(package, action)`` pairs, sends ``disable`` rows to ``disable`` and
 ``silence`` rows to ``silence`` in batches of at most five, verifies after each
 batch and stops on the first failure, re-reading the phone the same way.
+
+The common path ("common apps, low risk", wave B) is a :class:`CommonRound`:
+the first batch of at most five, verified, then one test restart through
+``reboot --wait``. The round waits for the person to check calls, SMS, the
+camera and the home screen; only then do the remaining batches run. Any
+restart status other than ``ok`` (the CLI reports another phone as
+``different_phone``) stops the round for good. Its results count only what the
+phone says is disabled now.
 """
 
 from __future__ import annotations
@@ -63,6 +71,15 @@ class ApplyResult:
     bench_after: dict | None = None
     bench_rows: tuple[dict, ...] = ()
     bench_error: str | None = None
+    # Common path only. ``restart_status``: the ``reboot --wait`` status after
+    # the first batch (``unknown`` when the call itself failed);
+    # ``awaiting_restart_check``: the restart was ok and the round waits for
+    # the person's answer; ``disabled_now``: selected apps the phone reports
+    # disabled now that this round turned off (read back, never assumed).
+    restart_status: str | None = None
+    restart_message: str = ""
+    awaiting_restart_check: bool = False
+    disabled_now: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -89,6 +106,7 @@ class ApplySummary:
     # the (package, name, status) steps done on the phone itself, where status
     # is "opened", "failed" (the screen could not be opened) or "pending".
     # ``manual_only`` means the app changed nothing: only manual steps.
+    # On the common path ``disabled`` is what the phone reports off now.
     path: str = "profile"
     disabled: tuple[str, ...] = ()
     silenced: tuple[str, ...] = ()
@@ -217,6 +235,10 @@ class ApplyController:
     @property
     def backup(self) -> Path | None:
         return self._backup
+
+    @property
+    def batch_size(self) -> int:
+        return self._batch_size
 
     # ------------------------------------------------------------------ apply
 
@@ -832,11 +854,206 @@ class ApplyController:
             )
 
 
+class CommonRound:
+    """One round of the common path: first batch, test restart, the rest.
+
+    :meth:`first` reads the disabled list once (apps already off are never
+    sent nor counted), sends the first batch of at most five, verifies it and
+    restarts the phone with ``reboot --wait``. Only an ``ok`` restart lets
+    :meth:`rest` run, once, after the person said everything works. Every
+    result carries ``disabled_now``, read back from the phone.
+
+    The two calls run on worker threads one after the other, never at once.
+    """
+
+    def __init__(self, controller: ApplyController, selected: Sequence[str]) -> None:
+        self._controller = controller
+        self.selected = _selection(selected)
+        self.already_disabled: tuple[str, ...] = ()
+        self.batches: list[tuple[str, ...]] = [
+            tuple(batch)
+            for batch in split_batches(self.selected, controller.batch_size)
+        ]
+        self.applied: list[str] = []
+        self._stage = "new"  # new -> checking -> finished
+
+    @property
+    def total_batches(self) -> int:
+        return len(self.batches)
+
+    @property
+    def can_continue(self) -> bool:
+        """The test restart was ok and the rest has not run yet."""
+        return self._stage == "checking"
+
+    def first(
+        self, on_progress: Callable[[ApplyProgress], None] | None = None
+    ) -> ApplyResult:
+        if self._stage != "new":
+            raise RuntimeError("the first batch of this round already ran")
+        self._stage = "finished"
+        controller = self._controller
+        disabled = controller._read_disabled()
+        if disabled is not None:
+            self.already_disabled = tuple(
+                p for p in self.selected if p in disabled
+            )
+        todo = [p for p in self.selected if p not in self.already_disabled]
+        self.batches = [
+            tuple(batch) for batch in split_batches(todo, controller.batch_size)
+        ]
+        if not self.batches:
+            return self._result(completed=True)
+
+        failed = self._run_batch(0, on_progress)
+        if failed is not None:
+            return failed
+
+        ApplyController._emit(
+            on_progress,
+            ApplyProgress(
+                1,
+                self.total_batches,
+                self.batches[0],
+                tuple(self.applied),
+                "restarting",
+            ),
+        )
+        try:
+            reboot = controller._cli.reboot_wait()
+            status = str(getattr(reboot, "status", "") or "unknown")
+            message = str(getattr(reboot, "message", "") or "")
+        except Exception as error:  # noqa: BLE001 - not confirmed is a stop
+            logging.getLogger(LOGGER_NAME).warning(
+                "common restart failed: %s", type(error).__name__
+            )
+            status, message = "unknown", ""
+        if status != "ok":
+            # Not back, not authorized, Wi-Fi gone or another phone: stop the
+            # round; no further batch may run.
+            return self._result(
+                completed=False, restart_status=status, restart_message=message
+            )
+        self._stage = "checking"
+        return replace(
+            self._result(
+                completed=False, restart_status="ok", restart_message=message
+            ),
+            awaiting_restart_check=True,
+        )
+
+    def rest(
+        self,
+        on_progress: Callable[[ApplyProgress], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> ApplyResult:
+        if self._stage != "checking":
+            raise RuntimeError("the rest runs only after an ok test restart")
+        self._stage = "finished"
+        for index in range(1, self.total_batches):
+            if should_stop is not None and should_stop():
+                ApplyController._emit(
+                    on_progress,
+                    ApplyProgress(
+                        index + 1,
+                        self.total_batches,
+                        self.batches[index],
+                        tuple(self.applied),
+                        "stopped",
+                    ),
+                )
+                return self._result(completed=False, restart_status="ok")
+            failed = self._run_batch(index, on_progress)
+            if failed is not None:
+                return replace(failed, restart_status="ok")
+        return self._result(completed=True, restart_status="ok")
+
+    def _run_batch(
+        self,
+        index: int,
+        on_progress: Callable[[ApplyProgress], None] | None,
+    ) -> ApplyResult | None:
+        """Send and verify one batch; a failure result, or ``None`` when ok."""
+        controller = self._controller
+        batch = self.batches[index]
+        total = self.total_batches
+        ApplyController._emit(
+            on_progress,
+            ApplyProgress(index + 1, total, batch, tuple(self.applied), "started"),
+        )
+        verify: dict | None = None
+        try:
+            failed = not _result_ok(controller._cli.disable(batch))
+        except Exception as error:  # noqa: BLE001 - inspect the phone first
+            logging.getLogger(LOGGER_NAME).warning(
+                "common disable failed: %s", type(error).__name__
+            )
+            failed = True
+        if not failed:
+            try:
+                verify = controller._verify()
+            except Exception as error:  # noqa: BLE001 - unverified is not success
+                logging.getLogger(LOGGER_NAME).warning(
+                    "common verify failed: %s", type(error).__name__
+                )
+                failed = True
+            else:
+                failed = not _checks_pass(verify)
+        if failed:
+            result = self._result(completed=False, failed_batch=batch, verify=verify)
+            # Clean only when the CLI refused (and rolled back), the phone was
+            # read, nothing of this round is still off and verify passes.
+            clean = (
+                verify is None
+                and not result.disabled_unknown
+                and not result.remaining_disabled
+                and _checks_pass(result.verify)
+            )
+            return replace(result, rollback_verified=clean)
+        self.applied.extend(batch)
+        ApplyController._emit(
+            on_progress,
+            ApplyProgress(index + 1, total, batch, tuple(self.applied), "done"),
+        )
+        return None
+
+    def _result(
+        self,
+        *,
+        completed: bool,
+        failed_batch: tuple[str, ...] | None = None,
+        verify: dict | None = None,
+        restart_status: str | None = None,
+        restart_message: str = "",
+    ) -> ApplyResult:
+        """Read the phone back: only what it reports off now is counted."""
+        controller = self._controller
+        disabled = controller._read_disabled()
+        already = set(self.already_disabled)
+        if disabled is None:
+            now: tuple[str, ...] = ()
+        else:
+            now = tuple(p for p in self.selected if p in disabled and p not in already)
+        return ApplyResult(
+            completed=completed,
+            failed_batch=failed_batch,
+            remaining_disabled=() if completed else now,
+            disabled_unknown=disabled is None,
+            already_disabled=self.already_disabled,
+            rollback_verified=False,
+            verify=verify if verify is not None else controller._safe_verify(),
+            restart_status=restart_status,
+            restart_message=restart_message,
+            disabled_now=now,
+        )
+
+
 __all__ = [
     "ApplyController",
     "ApplyProgress",
     "ApplyResult",
     "ApplySummary",
+    "CommonRound",
     "UndoResult",
     "ads_batches",
 ]

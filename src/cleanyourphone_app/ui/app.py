@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication
 from cleanyourphone_app.domain.models import ProbeData
 from cleanyourphone_app.domain.names import PackageNames
 from cleanyourphone_app.domain.session import SessionController
-from cleanyourphone_app.domain.support import cli_supports_wave_a
+from cleanyourphone_app.domain.support import cli_supports_wave_a, cli_supports_wave_b
 from cleanyourphone_app.i18n.packages import PackageCatalog, default_package_catalog
 from cleanyourphone_app.i18n.translator import Translator
 from cleanyourphone_app.services.adb import (
@@ -163,6 +163,11 @@ class AppContext:
     def wave_a(self) -> bool:
         """Whether the sidecar has ads, silence, guides, bisect and upkeep."""
         return cli_supports_wave_a(self.cli_version)
+
+    @property
+    def wave_b(self) -> bool:
+        """Whether the sidecar has ``common`` and Android 6-7 (CLI 0.6.0+)."""
+        return cli_supports_wave_b(self.cli_version)
 
     def _remember_adb_path(self, path: str) -> None:
         self.adb_path = path

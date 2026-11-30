@@ -12,12 +12,22 @@ undo a package write.
 On the ads path the page sends the reviewed ``(package, action)`` pairs to
 :meth:`ApplyController.run_ads`: ``disable`` and ``silence`` batches of at most
 five, with the same verification, stop flag and failure report.
+
+On the common path (wave B) the page runs a :class:`CommonRound`: the first
+batch, then the test restart (``reboot --wait``). An ``ok`` restart hands over
+to the restart-check page (``restart_check_needed``); only its "Todo bien"
+(:meth:`continue_common`) runs the remaining batches. "Algo falla" stops the
+round (:meth:`stop_common`). Any other restart status, including another
+phone (``different_phone``), stops the round here with the plain reason and
+offers "Reconnect"; Undo appears once the same phone answers again. No
+further batch ever runs after a stop.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
@@ -37,9 +47,11 @@ from cleanyourphone_app.domain.apply import (
     ApplyProgress,
     ApplyResult,
     ApplySummary,
+    CommonRound,
     ads_batches,
 )
 from cleanyourphone_app.domain.batches import split_batches
+from cleanyourphone_app.domain.models import ProbeData
 from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.services.logging import LOGGER_NAME
 from cleanyourphone_app.ui.pages.base import Page
@@ -55,6 +67,8 @@ class ApplyPage(Page):
 
     progress_ready = Signal(object)
     completed = Signal(object)
+    # Common path: the test restart was ok; the int is how many apps are left.
+    restart_check_needed = Signal(int)
 
     def __init__(
         self,
@@ -84,11 +98,22 @@ class ApplyPage(Page):
         self._status_kwargs: dict[str, object] = {}
         self._error_key: str | None = None
         self.last_summary: ApplySummary | None = None
+        # Common path (wave B): the round, and its stop after the restart.
+        self._common_path = False
+        self._round: CommonRound | None = None
+        self._restart_check_pending = False
+        self._restart_reason: str | None = None
+        self._reconnected = False
+        self._reconnecting = False
 
         self._call = BackgroundCall(self)
         self._call.succeeded.connect(self._apply_succeeded)
         self._call.failed.connect(self._apply_failed)
         self._call.finished.connect(self._apply_finished)
+        self._reconnect_call = BackgroundCall(self)
+        self._reconnect_call.succeeded.connect(self._reconnect_succeeded)
+        self._reconnect_call.failed.connect(self._reconnect_failed)
+        self._reconnect_call.finished.connect(self._reconnect_finished)
         self.progress_ready.connect(self._on_progress)
         self._build_ui()
         self.retranslate()
@@ -115,6 +140,15 @@ class ApplyPage(Page):
     @property
     def ads_provider(self) -> str | None:
         return self._ads_provider
+
+    @property
+    def reconnect_busy(self) -> bool:
+        return self._reconnecting
+
+    @property
+    def awaiting_restart_check(self) -> bool:
+        """The common round waits for the answer to the restart check."""
+        return self._round is not None and self._round.can_continue
 
     def set_ads_provider(self, provider: str | None) -> None:
         """Record the optional DNS preset chosen on Review."""
@@ -211,6 +245,12 @@ class ApplyPage(Page):
         self.undo_button.clicked.connect(self._undo_partial)
         self.undo_button.hide()
 
+        self.reconnect_button = QPushButton(self)
+        self.reconnect_button.setObjectName("apply_reconnect_button")
+        self.reconnect_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reconnect_button.clicked.connect(self._reconnect)
+        self.reconnect_button.hide()
+
         self.wait_label = QLabel(self)
         self.wait_label.setObjectName("apply_wait_label")
         self.wait_label.setProperty("role", "warning")
@@ -220,6 +260,7 @@ class ApplyPage(Page):
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(10)
+        actions.addWidget(self.reconnect_button)
         actions.addWidget(self.undo_button)
         actions.addStretch(1)
         actions.addWidget(self.stop_button)
@@ -262,10 +303,15 @@ class ApplyPage(Page):
 
         selected = session.selected_packages
         ads_path = session.path == "ads"
+        common_path = session.path == "common"
         changes = tuple(session.ads_actions) if ads_path else ()
         profile_id = session.profile_id
         if ads_path:
             if not changes:
+                self._show_error("apply.not_ready")
+                return
+        elif common_path:
+            if not selected:
                 self._show_error("apply.not_ready")
                 return
         elif not isinstance(profile_id, str) or not profile_id.strip():
@@ -286,9 +332,17 @@ class ApplyPage(Page):
         self._result = None
         self.last_summary = None
         self._ads_path = ads_path
+        self._common_path = common_path
+        self._restart_check_pending = False
+        self._restart_reason = None
+        self._reconnected = False
         self._changes = changes
         self._manual = tuple(session.manual_steps) if ads_path else ()
-        self._documented = not ads_path and session.verification == "documented"
+        self._documented = (
+            not ads_path
+            and not common_path
+            and session.verification == "documented"
+        )
         self._batch_size = 1 if self._documented else 5
         self.body_label.setText(self.tr(self._body_key()))
         self._total_batches = self._count_batches()
@@ -307,6 +361,18 @@ class ApplyPage(Page):
             self._controller = controller
 
         ads_provider = self._ads_provider
+
+        if common_path:
+            common_round = CommonRound(controller, self._selected)
+            self._round = common_round
+
+            def call() -> ApplyResult:
+                return common_round.first(on_progress=self.progress_ready.emit)
+
+            if not self._call.start(call):
+                self._set_busy(False)
+                self._show_error("apply.not_ready")
+            return
 
         if ads_path:
 
@@ -335,6 +401,49 @@ class ApplyPage(Page):
             self._set_busy(False)
             self._show_error("apply.not_ready")
 
+    def continue_common(self) -> bool:
+        """"Todo bien": run the remaining batches of the common round."""
+        common_round = self._round
+        if (
+            common_round is None
+            or not common_round.can_continue
+            or self._busy
+            or self._call.active
+        ):
+            return False
+        if self.phone_busy_elsewhere():
+            self._update_actions()
+            return False
+        self._stop_requested = False
+        self._set_busy(True)
+
+        def call() -> ApplyResult:
+            return common_round.rest(
+                on_progress=self.progress_ready.emit,
+                should_stop=lambda: self._stop_requested,
+            )
+
+        if not self._call.start(call):
+            self._set_busy(False)
+            return False
+        return True
+
+    def stop_common(self) -> bool:
+        """"Algo falla": end the round now; no further batch will run."""
+        common_round = self._round
+        if (
+            common_round is None
+            or not common_round.can_continue
+            or self._busy
+            or self._result is None
+        ):
+            return False
+        self._round = None
+        self._result = replace(self._result, awaiting_restart_check=False)
+        self._finish_session()
+        self._finish_done(stopped=True)
+        return True
+
     def _request_stop(self) -> None:
         if not self._busy or self._stop_requested:
             return
@@ -352,13 +461,20 @@ class ApplyPage(Page):
         if self._result is None:
             return
         disable = {pkg for pkg, action in self._changes if action == "disable"}
+        if self._common_path:
+            path = "common"
+            # Only what the phone reports off now, never what was sent.
+            disabled = tuple(self._result.disabled_now)
+        else:
+            path = "ads" if self._ads_path else "profile"
+            disabled = tuple(p for p in self._applied if p in disable)
         summary = ApplySummary(
             result=self._result,
             applied=tuple(self._applied),
             selected=tuple(self._selected),
             stopped=stopped,
-            path="ads" if self._ads_path else "profile",
-            disabled=tuple(p for p in self._applied if p in disable),
+            path=path,
+            disabled=disabled,
             # Only what the journal confirms, never what was merely sent.
             silenced=tuple(self._result.silenced) if self._ads_path else (),
             manual=self._manual,
@@ -375,6 +491,14 @@ class ApplyPage(Page):
             return
 
         self._result = result
+        if self._common_path and result.awaiting_restart_check:
+            # Ask after the worker has finished (and the lock is released).
+            self._restart_check_pending = True
+            return
+        if self._common_path and result.restart_status not in (None, "ok"):
+            self._round = None
+            self._show_restart_failure(result)
+            return
         if result.completed:
             self._finish_session()
             self._finish_done(stopped=False)
@@ -407,6 +531,77 @@ class ApplyPage(Page):
 
     def _apply_finished(self) -> None:
         self._set_busy(False)
+        if self._restart_check_pending:
+            self._restart_check_pending = False
+            remaining = 0
+            if self._round is not None:
+                remaining = sum(len(batch) for batch in self._round.batches[1:])
+            self.restart_check_needed.emit(remaining)
+            self._go("restart_check")
+
+    # ----------------------------------------------------- restart failure
+
+    def _show_restart_failure(self, result: ApplyResult) -> None:
+        """The test restart did not end ``ok``: the round stops for good."""
+        self._restart_reason = result.restart_status or "unknown"
+        self._reconnected = False
+        self._error_key = None
+        self._render_restart_failure()
+        self.error_label.show()
+        self.remaining_label.setText(
+            remaining_text(
+                self.tr, result, label=self.context.package_names.label
+            )
+        )
+        self.remaining_label.show()
+        self.stopping_label.hide()
+        self.status_label.clear()
+        self._status_key = None
+        self._update_actions()
+
+    def _render_restart_failure(self) -> None:
+        reason = self._restart_reason
+        if reason is None:
+            return
+        key = f"apply.restart_reason.{reason}"
+        if not self.context.translator.has(key):
+            key = "apply.restart_reason.unknown"
+        self.error_label.setText(
+            f"{self.tr(key)} {self.tr('apply.restart_stopped')}"
+        )
+        self.error_label.setAccessibleName(self.error_label.text())
+
+    def _reconnect(self, checked: bool = False) -> None:
+        """Read-only: is the phone that was being cleaned answering again?"""
+        if self._restart_reason is None or self._reconnecting:
+            return
+        cli = self._cli
+        self._set_status("apply.reconnecting")
+        self._reconnecting = True
+        if not self._reconnect_call.start(cli.probe):
+            self._reconnecting = False
+        self._update_actions()
+
+    def _reconnect_finished(self) -> None:
+        self._reconnecting = False
+        self._update_actions()
+
+    def _reconnect_succeeded(self, result: object) -> None:
+        if not isinstance(result, ProbeData):
+            self._set_status("apply.reconnect_failed")
+            return
+        if not _same_phone(self.context.session.probe, result):
+            self._reconnected = False
+            self._set_status("apply.reconnect_other")
+            return
+        self._reconnected = True
+        self._set_status("apply.reconnect_ok")
+
+    def _reconnect_failed(self, error: object) -> None:
+        logging.getLogger(LOGGER_NAME).warning(
+            "reconnect probe failed: %s", type(error).__name__
+        )
+        self._set_status("apply.reconnect_failed")
 
     def _record_batch(self) -> None:
         try:
@@ -453,17 +648,23 @@ class ApplyPage(Page):
             self._set_status("apply.plan_changed")
         elif progress.phase == "stopped":
             self._set_status("apply.stopping")
+        elif progress.phase == "restarting":
+            self._set_status("apply.restarting")
 
     # ------------------------------------------------------------------ state
 
     def _body_key(self) -> str:
         if self._ads_path:
             return "apply.body_ads"
+        if self._common_path:
+            return "apply.body_common"
         return "apply.body_documented" if self._documented else "apply.body"
 
     def _count_batches(self) -> int:
         if self._ads_path:
             return len(ads_batches(self._changes, 5)) if self._changes else 0
+        if self._round is not None:
+            return self._round.total_batches
         return len(split_batches(self._selected, self._batch_size))
 
     def _sync_from_session(self) -> None:
@@ -471,10 +672,13 @@ class ApplyPage(Page):
         selected = tuple(session.selected_packages)
         self._selected = selected
         self._ads_path = session.path == "ads"
+        self._common_path = session.path == "common"
         self._changes = tuple(session.ads_actions) if self._ads_path else ()
         self._manual = tuple(session.manual_steps) if self._ads_path else ()
         self._documented = (
-            not self._ads_path and session.verification == "documented"
+            not self._ads_path
+            and not self._common_path
+            and session.verification == "documented"
         )
         self._batch_size = 1 if self._documented else 5
         self.body_label.setText(self.tr(self._body_key()))
@@ -536,14 +740,29 @@ class ApplyPage(Page):
             self.status_label.show()
         else:
             self.stop_button.hide()
-            if self._result is not None and not self._result.completed:
+            if self._undo_offered():
                 self.undo_button.show()
         self.apply_button.setText(
             self.tr("apply.applying" if busy else "apply.start")
         )
         self._update_actions()
 
+    def _undo_offered(self) -> bool:
+        """Undo after a failed or stopped run; after a failed test restart
+        only once the same phone answers again."""
+        result = self._result
+        if result is None or result.completed or result.awaiting_restart_check:
+            return False
+        if self._restart_reason is not None:
+            return self._reconnected
+        return True
+
     def _update_actions(self) -> None:
+        restart_failed = self._restart_reason is not None
+        self.reconnect_button.setVisible(restart_failed and not self._busy)
+        self.reconnect_button.setEnabled(not self._reconnecting)
+        if restart_failed:
+            self.undo_button.setVisible(self._undo_offered() and not self._busy)
         can_start = (
             not self._busy
             and not self._started
@@ -578,7 +797,8 @@ class ApplyPage(Page):
             )
         )
         self.remaining_label.show()
-        self.undo_button.show()
+        if self._undo_offered():
+            self.undo_button.show()
         self.stopping_label.hide()
         self._update_actions()
 
@@ -602,10 +822,18 @@ class ApplyPage(Page):
 
     def shutdown(self) -> None:
         self._call.shutdown(5000)
+        self._reconnect_call.shutdown(2000)
 
     def reset(self) -> None:
         self._call.shutdown(5000)
+        self._reconnect_call.shutdown(2000)
         self.context.write_lock.release(self)
+        self._common_path = False
+        self._round = None
+        self._restart_check_pending = False
+        self._restart_reason = None
+        self._reconnected = False
+        self._reconnecting = False
         self._busy = False
         self._started = False
         self._stop_requested = False
@@ -627,6 +855,7 @@ class ApplyPage(Page):
         self.remaining_label.hide()
         self.stopping_label.hide()
         self.undo_button.hide()
+        self.reconnect_button.hide()
         self.stop_button.hide()
         self.status_label.clear()
         self.package_list.clear()
@@ -649,6 +878,7 @@ class ApplyPage(Page):
         )
         self.stop_button.setText(self.tr("apply.stop_after_batch"))
         self.undo_button.setText(self.tr("apply.undo_all"))
+        self.reconnect_button.setText(self.tr("apply.reconnect"))
         self.stopping_label.setText(self.tr("apply.stopping"))
         self._render_batch()
         if self._status_key is not None:
@@ -657,6 +887,7 @@ class ApplyPage(Page):
             )
         if self._error_key is not None:
             self.error_label.setText(self.tr(self._error_key))
+        self._render_restart_failure()
 
         self.title_label.setAccessibleName(self.title_label.text())
         self.body_label.setAccessibleName(self.body_label.text())
@@ -667,6 +898,20 @@ class ApplyPage(Page):
         self.apply_button.setAccessibleName(self.apply_button.text())
         self.stop_button.setAccessibleName(self.stop_button.text())
         self.undo_button.setAccessibleName(self.undo_button.text())
+        self.reconnect_button.setAccessibleName(self.reconnect_button.text())
+
+
+def _same_phone(before: object, after: ProbeData) -> bool:
+    """The phone that answers is the one the session was cleaning.
+
+    The CLI's journal is keyed by ``adb.device_key``, which the probe does
+    not carry; model and build are compared so Undo is never offered while
+    another phone is attached.
+    """
+    if not isinstance(before, ProbeData):
+        return False
+    fields = ("brand", "model", "device", "build", "fingerprint")
+    return all(getattr(before, f) == getattr(after, f) for f in fields)
 
 
 def remaining_text(

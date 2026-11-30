@@ -17,6 +17,11 @@ On the ads path the count separates disabled from silenced apps, and the
 notification steps the person did on the phone themselves (Android 8-12) are
 listed apart under "You turned these off yourself", with how to turn them back
 on. They are not part of undo: the app never changed them.
+
+On the common path the count is what the phone reports disabled now (read
+back after the round, so an app the phone turned back on at the restart is
+not counted), apps that were already off are named apart, and a round
+stopped at the test restart says why in plain words.
 """
 
 from __future__ import annotations
@@ -476,6 +481,7 @@ class DonePage(Page):
 
         result = summary.result
         ads = summary.path == "ads"
+        common = summary.path == "common"
         self.body_label.setText(
             self.tr("done.body_manual_only" if summary.manual_only else "done.body")
         )
@@ -514,6 +520,8 @@ class DonePage(Page):
             if already:
                 text += " " + self.tr("done.already_off", count=already)
             self.count_label.setText(text)
+        elif common:
+            self.count_label.setText(self._common_count_text(summary))
         else:
             self.count_label.setText(
                 self.tr("done.count", count=len(summary.applied))
@@ -564,6 +572,18 @@ class DonePage(Page):
             self.summary_warning_label.show()
             self.error_label.hide()
             self._render_remaining(result)
+        elif common and result.restart_status not in (None, "ok"):
+            # The test restart failed: the round stopped, no batch ran after.
+            key = f"apply.restart_reason.{result.restart_status}"
+            if not self.context.translator.has(key):
+                key = "apply.restart_reason.unknown"
+            self.status_label.hide()
+            self.summary_warning_label.setText(
+                f"{self.tr(key)} {self.tr('apply.restart_stopped')}"
+            )
+            self.summary_warning_label.show()
+            self.error_label.hide()
+            self._render_remaining(result)
         else:
             self.status_label.hide()
             self.summary_warning_label.setText(self.tr("apply.plan_changed"))
@@ -571,7 +591,17 @@ class DonePage(Page):
             self.error_label.hide()
             self._render_remaining(result)
 
-        if summary.stopped:
+        if summary.stopped and common:
+            self.status_label.setText(self.tr("done.stopped_common"))
+            self.status_label.show()
+            self.summary_warning_label.hide()
+            self.error_label.hide()
+            if result.disabled_unknown:
+                self._render_remaining(result)
+            else:
+                self.remaining_caption.hide()
+                self.remaining_label.hide()
+        elif summary.stopped:
             self.status_label.setText(
                 self.tr("done.stopped", count=len(summary.applied))
             )
@@ -585,6 +615,19 @@ class DonePage(Page):
             else:
                 self.remaining_caption.hide()
                 self.remaining_label.hide()
+
+    def _common_count_text(self, summary: ApplySummary) -> str:
+        """Only what the phone reports off now, never what was sent."""
+        result = summary.result
+        if result.disabled_unknown:
+            text = self.tr("done.count_common_unconfirmed")
+        else:
+            text = self.tr("done.count_common", count=len(summary.disabled))
+        if result.already_disabled:
+            text = text.rstrip(".") + ". " + self.tr(
+                "done.already_off_common", count=len(result.already_disabled)
+            )
+        return text
 
     def _render_remaining(self, result: ApplyResult) -> None:
         self.remaining_caption.setText(self.tr("done.remaining_caption"))
@@ -760,6 +803,11 @@ class DonePage(Page):
             label.hide()
 
     # ------------------------------------------------------------------- undo
+
+    def start_undo(self) -> None:
+        """Begin Undo from elsewhere ("Algo falla"): the dry-run preview first;
+        nothing is restored before the person confirms."""
+        self._start_preview()
 
     def start_round(self) -> None:
         """A new round began (a loaded selection): forget the old controller."""

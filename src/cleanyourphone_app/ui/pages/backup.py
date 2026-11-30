@@ -267,14 +267,15 @@ class BackupPage(Page):
         self.path_caption.show()
         self.path_label.setText(str(folder))
         self.path_label.show()
-        # The backup is mandatory on both paths; only the review differs. A
+        # The backup is mandatory on every path; only the review differs. A
         # selection reviewed before the backup (a loaded selection file) goes
         # straight to Apply.
         session = self.context.session
         if session.path == "ads" and session.ads_actions:
             self._go("apply")
             return
-        self._go("ads_review" if session.path == "ads" else "review")
+        review = {"ads": "ads_review", "common": "common_review"}
+        self._go(review.get(session.path, "review"))
 
     def _backup_failed(self, error: object) -> None:
         logging.getLogger(LOGGER_NAME).warning(

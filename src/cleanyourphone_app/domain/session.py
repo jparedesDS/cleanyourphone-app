@@ -11,7 +11,9 @@ profile and only disables packages. ``ads`` ("only ads and spam") works on any
 supported phone without a profile: the person ticks ad and spam apps from the
 CLI's ``ads`` list, and each one is either disabled or silenced. Steps the
 person does on the phone themselves (silencing on Android 8-12) are recorded
-apart and are never sent to the CLI.
+apart and are never sent to the CLI. ``common`` ("common apps, low risk", CLI
+0.6.0 and newer) also needs no profile: the person ticks apps from the CLI's
+``common`` list and each one is disabled.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from pathlib import Path
 from .models import Hint, ProbeData
 from .support import SupportedDecision
 
-PATHS: tuple[str, ...] = ("profile", "ads")
+PATHS: tuple[str, ...] = ("profile", "ads", "common")
 ADS_ACTIONS: tuple[str, ...] = ("disable", "silence")
 MANUAL_STATUSES: tuple[str, ...] = ("opened", "failed", "pending")
 
@@ -186,8 +188,8 @@ class SessionController:
 
         ``verification`` is ``device`` for a tested build or ``documented`` for
         a manual, one-package-at-a-time review. The UI never treats a
-        documented profile as auto-applicable. ``path`` is ``profile`` or
-        ``ads``; the ads path never carries a profile.
+        documented profile as auto-applicable. ``path`` is ``profile``,
+        ``ads`` or ``common``; the ads and common paths never carry a profile.
         """
         self._require_state(
             SessionState.WELCOME,
@@ -204,8 +206,8 @@ class SessionController:
         if verification not in ("device", "documented"):
             raise ValueError("verification must be 'device' or 'documented'")
         if path not in PATHS:
-            raise ValueError("path must be 'profile' or 'ads'")
-        if path == "ads":
+            raise ValueError("path must be 'profile', 'ads' or 'common'")
+        if path in ("ads", "common"):
             checked_profile = None
             verification = "device"
 
@@ -421,7 +423,8 @@ class SessionController:
         """Apply needs a review, a backup, a probe and at least one change.
 
         The profile path also needs a profile; the ads path needs its
-        ``(package, action)`` pairs instead.
+        ``(package, action)`` pairs instead; the common path needs only the
+        ticked packages.
         """
         if not (
             self.state is SessionState.REVIEW
@@ -432,6 +435,8 @@ class SessionController:
             return False
         if self.path == "ads":
             return bool(self.ads_actions)
+        if self.path == "common":
+            return True
         return bool(self.profile_id)
 
     def can_undo(self) -> bool:

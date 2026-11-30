@@ -1,0 +1,485 @@
+"""Wave B: the common-apps path, its test restart and the failure path."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import pytest
+
+from cleanyourphone_app.domain.models import (
+    CommonData,
+    CommonRow,
+    ProbeData,
+    RebootResult,
+)
+from cleanyourphone_app.domain.session import SessionState, Transport
+from cleanyourphone_app.i18n.translator import Translator
+from cleanyourphone_app.services.adb import AdbInfo
+from cleanyourphone_app.services.cli import CliError, CliRefused, CliResult
+from cleanyourphone_app.ui.app import AppContext
+from cleanyourphone_app.ui.main_window import MainWindow
+from cleanyourphone_app.ui.pages.check import CheckPage
+from cleanyourphone_app.ui.pages.common_review import CommonReviewPage
+
+SERIAL = "usb-1"
+BACKUP = Path("C:/backup/20261130_120000")
+PASS_CHECKS = [{"check": "Device", "status": "PASS", "detail": "Moto"}]
+WAVE_A = "CleanYourPhone 0.5.0"
+WAVE_B = "CleanYourPhone 0.6.0"
+
+
+def probe(**overrides) -> ProbeData:
+    fields = {
+        "brand": "motorola",
+        "model": "moto g24",
+        "device": "fogorow",
+        "android": "14",
+        "sdk": 34,
+        "build": "U1TFS34.100-35",
+        "fingerprint": "motorola/fogorow/fogorow:14/U1TFS34.100-35:user/release-keys",
+        "managed": False,
+        "users": 1,
+        "is_tv": False,
+        "battery": {"level": 80},
+        "profiles": (),
+        "auto_apply_profiles": (),
+    }
+    fields.update(overrides)
+    return ProbeData(**fields)
+
+
+def common_row(index: int, risk: str = "low") -> CommonRow:
+    return CommonRow(
+        package=f"com.common.p{index}",
+        name={"en": f"App {index}", "es": f"Aplicación {index}"},
+        what={"en": f"Shows offers {index}", "es": f"Muestra ofertas {index}"},
+        breaks={"en": "Nothing you use", "es": "Nada que uses"},
+        risk=risk,
+        alternative=None,
+    )
+
+
+def common_data(count: int = 3, tested: bool = True) -> CommonData:
+    return CommonData(
+        brand="motorola",
+        sdk=34,
+        tested_android=tested,
+        rows=tuple(common_row(index) for index in range(1, count + 1)),
+    )
+
+
+class FakeCommonCli:
+    """A sidecar stand-in for the whole common round (thread safe enough)."""
+
+    def __init__(self, status: str = "ok") -> None:
+        self.status = status
+        self.probe_result = probe()
+        self.common_result = common_data()
+        self.disabled: set[str] = set()
+        self.reenabled_at_restart: set[str] = set()
+        self.disable_calls: list[tuple[str, ...]] = []
+        self.reboot_calls = 0
+        self.dry_run_calls = 0
+        self.bisect_calls: list[str] = []
+        self.probe_calls = 0
+        self.serial: str | None = None
+        self._lock = threading.Lock()
+
+    def set_serial(self, serial: str | None) -> None:
+        self.serial = serial
+
+    def version(self) -> str:
+        return WAVE_B
+
+    def probe(self) -> ProbeData:
+        with self._lock:
+            self.probe_calls += 1
+        return self.probe_result
+
+    def connect(self, method, on_event, cancel, timeout=135) -> int:
+        return 0
+
+    def common(self, include_all: bool = False) -> CommonData:
+        return self.common_result
+
+    def list_disabled(self) -> set[str]:
+        return set(self.disabled)
+
+    def disable(self, packages) -> CliResult:
+        batch = tuple(packages)
+        assert len(batch) <= 5
+        self.disable_calls.append(batch)
+        self.disabled.update(batch)
+        return CliResult(("disable", *batch), 0, "", "")
+
+    def verify(self) -> dict:
+        return {"checks": [dict(check) for check in PASS_CHECKS]}
+
+    def reboot_wait(self, timeout: int = 180) -> RebootResult:
+        self.reboot_calls += 1
+        self.disabled -= self.reenabled_at_restart
+        return RebootResult(status=self.status, message="cli text")
+
+    def restore_dry_run(self) -> CliResult:
+        self.dry_run_calls += 1
+        return CliResult(("restore", "--dry-run"), 0, "WOULD ENABLE x", "")
+
+    def restore(self) -> CliResult:
+        return CliResult(("restore",), 0, "", "")
+
+    def ads(self, lang: str = "en"):
+        raise CliError("no ads in this test")
+
+    def bisect(self, sub: str, last_session: bool = False):
+        self.bisect_calls.append(sub)
+        raise CliError("no search in this test")
+
+    def recheck(self):
+        raise CliError("no recheck in this test")
+
+
+def make_info() -> AdbInfo:
+    return AdbInfo(
+        path=Path("C:/tools/adb.exe"),
+        version=(37, 0, 1),
+        version_text="Version 37.0.1",
+    )
+
+
+def common_window(qtbot, cli: FakeCommonCli, count: int = 7) -> MainWindow:
+    """A window on the common path, backed up, with ``count`` apps ticked."""
+    context = AppContext.fake(
+        translator=Translator("es"),
+        cli=cli,
+        cli_version=WAVE_B,
+        adb_info=make_info(),
+        device_lister=lambda _info: [],
+    )
+    window = MainWindow(context)
+    qtbot.addWidget(window)
+    window.show()
+    window.start_flow()
+    session = context.session
+    session.attach(SERIAL, Transport.USB)
+    session.connected(SERIAL, Transport.USB, probe(), None, "device", path="common")
+    session.checked(probe())
+    session.backup_done(BACKUP)
+    session.set_selection(tuple(f"com.common.p{i}" for i in range(1, count + 1)))
+    window.show_page("apply")
+    return window
+
+
+def start_round(qtbot, window: MainWindow) -> None:
+    window.apply_page.apply_button.click()
+    qtbot.waitUntil(lambda: not window.apply_page.busy, timeout=5000)
+
+
+# ---------------------------------------------------------------------------
+# Check: the third choice
+# ---------------------------------------------------------------------------
+
+
+def run_check(qtbot, version: str, result: ProbeData) -> CheckPage:
+    cli = FakeCommonCli()
+    cli.probe_result = result
+    context = AppContext.fake(translator=Translator("es"), cli=cli, cli_version=version)
+    context.session.attach(SERIAL, Transport.USB)
+    page = CheckPage(context, cli)
+    qtbot.addWidget(page)
+    page.run()
+    qtbot.waitUntil(lambda: page.busy is False, timeout=3000)
+    return page
+
+
+def test_common_choice_only_with_wave_b(qtbot):
+    old = run_check(qtbot, WAVE_A, probe())
+    # 0.5.0 sidecar: exactly the wave A behaviour, the ads path only.
+    assert old.ads_card.isHidden() is False
+    assert old.common_card.isHidden() is True
+    assert old.untested_label.isHidden() is True
+
+    new = run_check(qtbot, WAVE_B, probe())
+    # No profile: both the ads path and the common path.
+    assert new.ads_card.isHidden() is False
+    assert new.common_card.isHidden() is False
+    assert new.common_button.text() == "Limpiar apps comunes (riesgo bajo)"
+    assert new.next_page is None
+
+    profiled = run_check(
+        qtbot,
+        WAVE_B,
+        probe(profiles=("moto-g24",), auto_apply_profiles=("moto-g24",)),
+    )
+    assert profiled.common_card.isHidden() is False
+    assert profiled.continue_button.isHidden() is False
+
+
+def test_android_6_7_shows_the_untested_label(qtbot):
+    page = run_check(qtbot, WAVE_B, probe(sdk=24, android="7.0"))
+    assert page.untested_label.isHidden() is False
+    assert page.untested_label.text() == (
+        "Android 6–7: aún no probado en un móvil real"
+    )
+    assert page.common_card.isHidden() is False
+
+
+def test_common_choice_goes_to_backup_on_the_common_path(qtbot):
+    page = run_check(qtbot, WAVE_B, probe())
+    page.common_button.click()
+    assert page.next_page == "backup"
+    assert page.context.session.path == "common"
+    assert page.context.session.profile_id is None
+
+
+# ---------------------------------------------------------------------------
+# The checklist
+# ---------------------------------------------------------------------------
+
+
+def review_page(qtbot, cli: FakeCommonCli, language: str = "es") -> CommonReviewPage:
+    context = AppContext.fake(
+        translator=Translator(language), cli=cli, cli_version=WAVE_B
+    )
+    session = context.session
+    session.attach(SERIAL, Transport.USB)
+    session.connected(SERIAL, Transport.USB, probe(), None, "device", path="common")
+    session.checked(probe())
+    session.backup_done(BACKUP)
+    page = CommonReviewPage(context, cli)
+    qtbot.addWidget(page)
+    page.run()
+    qtbot.waitUntil(lambda: page.busy is False, timeout=3000)
+    return page
+
+
+def test_nothing_pre_ticked(qtbot):
+    cli = FakeCommonCli()
+    page = review_page(qtbot, cli)
+
+    assert len(page.row_widgets) == 3
+    assert all(not w.checkbox.isChecked() for w in page.row_widgets.values())
+    assert page.selected_packages() == ()
+    assert page.apply_button.isEnabled() is False
+
+    widget = page.row_widgets["com.common.p1"]
+    assert widget.checkbox.text() == "Aplicación 1"
+    assert widget.what_label.text() == "Qué hace: Muestra ofertas 1"
+    assert widget.breaks_label.text() == "Qué deja de funcionar: Nada que uses"
+    assert widget.risk_label.text() == "Riesgo: bajo"
+
+    page.context.translator.set_language("en")
+    page.retranslate()
+    assert widget.checkbox.text() == "App 1"
+    assert widget.risk_label.text() == "Risk: low"
+
+    widget.checkbox.setChecked(True)
+    assert page.selected_packages() == ("com.common.p1",)
+    assert page.apply_button.isEnabled() is True
+    page.apply_button.click()
+    assert page.next_page == "apply"
+    assert page.context.session.selected_packages == ("com.common.p1",)
+
+
+def test_review_never_says_recommended_and_shows_only_low_rows(qtbot):
+    cli = FakeCommonCli()
+    cli.common_result = CommonData(
+        brand="motorola",
+        sdk=34,
+        tested_android=True,
+        rows=(common_row(1), common_row(2, risk="care"), common_row(3, "expert")),
+    )
+    page = review_page(qtbot, cli)
+    assert list(page.row_widgets) == ["com.common.p1"]
+    texts = [page.title_label.text(), page.body_label.text()]
+    texts += [w.risk_label.text() for w in page.row_widgets.values()]
+    assert not any("ecomend" in text for text in texts)
+
+
+def test_review_empty_list_says_so(qtbot):
+    cli = FakeCommonCli()
+    cli.common_result = common_data(count=0)
+    page = review_page(qtbot, cli)
+    assert page.empty_label.isHidden() is False
+    assert page.apply_button.isEnabled() is False
+
+
+def test_review_refusal_changes_nothing_and_offers_retry(qtbot):
+    cli = FakeCommonCli()
+
+    def refuse(include_all: bool = False):
+        raise CliRefused("exited with 2", "Refusing to suggest changes.")
+
+    cli.common = refuse  # type: ignore[method-assign]
+    page = review_page(qtbot, cli)
+    assert page.error_label.text() == (
+        "CleanYourPhone no va a sugerir cambios en este móvil ahora mismo. "
+        "No se ha cambiado nada."
+    )
+    assert page.retry_button.isHidden() is False
+    assert page.apply_button.isEnabled() is False
+    assert cli.disable_calls == []
+
+
+def test_review_untested_android_shows_the_label(qtbot):
+    cli = FakeCommonCli()
+    cli.common_result = common_data(tested=False)
+    page = review_page(qtbot, cli)
+    assert page.untested_label.isHidden() is False
+
+
+# ---------------------------------------------------------------------------
+# The round: first batch, test restart, then the rest
+# ---------------------------------------------------------------------------
+
+
+def test_restart_check_after_first_batch(qtbot):
+    cli = FakeCommonCli()
+    window = common_window(qtbot, cli, count=7)
+
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+
+    assert cli.disable_calls == [tuple(f"com.common.p{i}" for i in range(1, 6))]
+    assert cli.reboot_calls == 1
+    page = window.restart_check_page
+    assert page.title_label.text() == (
+        "Comprueba llamadas, SMS, cámara y pantalla de inicio"
+    )
+    assert page.all_good_button.text() == "Todo bien"
+    assert page.something_wrong_button.text() == "Algo falla"
+    assert page.undo_button.isHidden() is True
+    assert page.search_button.isHidden() is True
+    # The apply worker is finished: no write holds the phone while waiting.
+    assert window.context.write_lock.busy is False
+    assert window.context.session.state is SessionState.APPLYING
+
+
+def test_all_good_runs_the_rest(qtbot):
+    cli = FakeCommonCli()
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+
+    window.restart_check_page.all_good_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+
+    assert cli.disable_calls == [
+        tuple(f"com.common.p{i}" for i in range(1, 6)),
+        ("com.common.p6", "com.common.p7"),
+    ]
+    assert cli.reboot_calls == 1
+    assert window.context.session.state is SessionState.DONE
+    assert window.done_page.count_label.text() == "Apps desactivadas ahora: 7"
+
+
+def test_something_broke_offers_undo_and_bisect(qtbot):
+    cli = FakeCommonCli()
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+
+    page = window.restart_check_page
+    page.something_wrong_button.click()
+    assert page.undo_button.isHidden() is False
+    assert page.search_button.isHidden() is False
+    assert page.undo_button.text() == "Deshacer todo"
+    assert page.all_good_button.isHidden() is True
+
+    page.undo_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+    # Undo starts with the dry-run preview and asks before restoring.
+    qtbot.waitUntil(lambda: cli.dry_run_calls == 1, timeout=5000)
+    qtbot.waitUntil(
+        lambda: window.done_page.confirm_panel.isHidden() is False, timeout=5000
+    )
+    # No further batch ran.
+    assert len(cli.disable_calls) == 1
+    assert window.done_page.count_label.text() == "Apps desactivadas ahora: 5"
+
+
+def test_something_broke_search_opens_the_wizard(qtbot):
+    cli = FakeCommonCli()
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+
+    page = window.restart_check_page
+    page.something_wrong_button.click()
+    page.search_button.click()
+
+    assert window.current_page_name == "bisect"
+    qtbot.waitUntil(lambda: cli.bisect_calls == ["status"], timeout=5000)
+    assert len(cli.disable_calls) == 1
+    assert window.context.session.state is SessionState.DONE
+
+
+REASONS = {
+    "timeout": "El móvil no volvió a tiempo después del reinicio.",
+    "unauthorized": "El móvil volvió, pero no está autorizado.",
+    "wifi_dropped": "La conexión Wi-Fi se cortó con el reinicio, como suele pasar.",
+    "different_phone": "Este no es el mismo móvil.",
+}
+
+
+@pytest.mark.parametrize("status", sorted(REASONS))
+def test_restart_failure_stops_the_round(qtbot, status):
+    cli = FakeCommonCli(status=status)
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+
+    page = window.apply_page
+    assert window.current_page_name == "apply"
+    assert REASONS[status] in page.error_label.text()
+    assert "No se desactivará ninguna app más." in page.error_label.text()
+    assert page.reconnect_button.isHidden() is False
+    assert page.reconnect_button.text() == "Reconectar"
+    # Undo comes once the phone is connected again.
+    assert page.undo_button.isHidden() is True
+    assert len(cli.disable_calls) == 1
+    assert window.restart_check_page.all_good_button.isEnabled() is False
+
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: page.undo_button.isHidden() is False, timeout=5000)
+    assert len(cli.disable_calls) == 1
+
+
+def test_changed_device_key_stops_the_round(qtbot):
+    cli = FakeCommonCli(status="different_phone")
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+
+    page = window.apply_page
+    assert "Conecta el móvil que estabas limpiando." in page.error_label.text()
+    assert window.current_page_name == "apply"
+
+    # Another phone is still attached: no undo on it.
+    cli.probe_result = probe(model="Galaxy A15", build="UP1A.231005.007")
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: cli.probe_calls == 1, timeout=5000)
+    qtbot.waitUntil(lambda: not page.reconnect_busy, timeout=5000)
+    assert page.undo_button.isHidden() is True
+    assert "sigue sin ser el móvil" in page.status_label.text()
+
+    # The original phone is back: undo is offered, and still no batch ran.
+    cli.probe_result = probe()
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: page.undo_button.isHidden() is False, timeout=5000)
+    assert len(cli.disable_calls) == 1
+
+
+def test_done_counts_true(qtbot):
+    cli = FakeCommonCli()
+    cli.disabled = {"com.common.p7"}  # already off before the round
+    cli.reenabled_at_restart = {"com.common.p2"}  # the phone turned it back on
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    window.restart_check_page.all_good_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+
+    # Sent: p1-p6 (p7 was already off). Off now and changed by this round:
+    # p1, p3, p4, p5, p6.
+    assert window.done_page.count_label.text() == (
+        "Apps desactivadas ahora: 5. Ya estaban desactivadas: 1."
+    )

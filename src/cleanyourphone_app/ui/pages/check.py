@@ -14,6 +14,12 @@ older one the page behaves exactly as in app 0.3.0: a single device profile
 advances by itself, documented ones ask). A phone with a device or documented profile also
 sees the profile review as a second choice; nothing auto-advances, so the
 person always picks the path.
+
+With a CLI 0.6.0 or newer sidecar (wave B) every allowed phone also gets a
+third choice, "Clean common apps (low risk)" (the ``common`` path), and a
+phone without a profile (``no_profile``) is offered both the ads path and the
+common path. Android 6-7 is allowed with the label "Android 6–7: not yet
+tested on a real phone". With an older sidecar nothing of this is shown.
 """
 
 from __future__ import annotations
@@ -105,6 +111,12 @@ class CheckPage(Page):
         self.documented_label.setWordWrap(True)
         self.documented_label.hide()
 
+        self.untested_label = QLabel(self)
+        self.untested_label.setObjectName("check_untested_android")
+        self.untested_label.setProperty("role", "warning")
+        self.untested_label.setWordWrap(True)
+        self.untested_label.hide()
+
         self.hints_card = QFrame(self)
         self.hints_card.setObjectName("check_hints_card")
         self.hints_layout = QVBoxLayout(self.hints_card)
@@ -178,6 +190,33 @@ class CheckPage(Page):
         ads_layout.addLayout(ads_actions)
         self.ads_card.hide()
 
+        self.common_card = QFrame(self)
+        self.common_card.setObjectName("CommonChoiceCard")
+        common_layout = QVBoxLayout(self.common_card)
+        common_layout.setContentsMargins(16, 14, 16, 14)
+        common_layout.setSpacing(8)
+        self.common_title_label = QLabel(self.common_card)
+        self.common_title_label.setObjectName("check_common_title")
+        self.common_title_label.setProperty("role", "brand")
+        self.common_title_label.setWordWrap(True)
+        self.common_body_label = QLabel(self.common_card)
+        self.common_body_label.setObjectName("check_common_body")
+        self.common_body_label.setProperty("role", "body")
+        self.common_body_label.setWordWrap(True)
+        self.common_button = QPushButton(self.common_card)
+        self.common_button.setObjectName("check_common_button")
+        self.common_button.setMinimumHeight(40)
+        self.common_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.common_button.clicked.connect(self._continue_with_common)
+        common_actions = QHBoxLayout()
+        common_actions.setContentsMargins(0, 0, 0, 0)
+        common_actions.addWidget(self.common_button)
+        common_actions.addStretch(1)
+        common_layout.addWidget(self.common_title_label)
+        common_layout.addWidget(self.common_body_label)
+        common_layout.addLayout(common_actions)
+        self.common_card.hide()
+
         self.or_profile_label = QLabel(self)
         self.or_profile_label.setObjectName("check_or_profile")
         self.or_profile_label.setProperty("role", "muted")
@@ -236,9 +275,11 @@ class CheckPage(Page):
         layout.addWidget(self.title_label)
         layout.addWidget(self.body_label)
         layout.addWidget(self.documented_label)
+        layout.addWidget(self.untested_label)
         layout.addWidget(self.hints_card)
         layout.addWidget(details)
         layout.addWidget(self.ads_card)
+        layout.addWidget(self.common_card)
         layout.addWidget(self.or_profile_label)
         layout.addLayout(selection)
         layout.addWidget(self.busy_label)
@@ -346,7 +387,9 @@ class CheckPage(Page):
         self.continue_button.hide()
         self.continue_button.setEnabled(False)
         self.documented_label.hide()
+        self.untested_label.hide()
         self.ads_card.hide()
+        self.common_card.hide()
         self.or_profile_label.hide()
         self.hints_card.hide()
         self.continue_button.setText(self.tr("check.continue"))
@@ -372,17 +415,23 @@ class CheckPage(Page):
         # the hints call start.
         self._fetch_hints()
         # An older sidecar has no ads path: no ads choice, and a phone without
-        # a profile gets the old stop screen with the skill link.
+        # a profile gets the old stop screen with the skill link. The common
+        # path and Android 6-7 need CLI 0.6.0 (wave B).
         wave_a = self.context.wave_a
-        decision = decide_support(result, wave_a=wave_a)
+        wave_b = wave_a and self.context.wave_b
+        decision = decide_support(result, wave_a=wave_a, wave_b=wave_b)
         if not decision.allowed:
             self._block(decision)
             return
 
         self.identified.emit(result)
+        self.untested_label.setVisible(decision.untested_android)
         if wave_a:
             self._show_ads_choice()
-        if decision.reason == "ads_only":
+        if wave_b:
+            self._show_common_choice()
+        # No profile: the ads path (and, with wave B, the common path) only.
+        if decision.reason in ("ads_only", "no_profile"):
             return
 
         profile_ids = decision.profile_ids
@@ -450,14 +499,41 @@ class CheckPage(Page):
         self._clear_error()
         self._go("backup")
 
+    def _advance_common(self, probe: ProbeData) -> None:
+        session = self.context.session
+        serial = session.serial
+        transport = session.transport
+        if not isinstance(serial, str) or not serial.strip() or transport is None:
+            self._show_error("check.failed")
+            return
+        try:
+            session.connected(serial, transport, probe, None, "device", path="common")
+            session.checked(probe)
+        except (SessionError, ValueError, TypeError):
+            self._show_error("check.failed")
+            return
+
+        self._completed = True
+        self._clear_error()
+        self._go("backup")
+
     def _show_ads_choice(self) -> None:
         self.ads_card.show()
         self.ads_button.setEnabled(True)
+
+    def _show_common_choice(self) -> None:
+        self.common_card.show()
+        self.common_button.setEnabled(True)
 
     def _continue_with_ads(self, checked: bool = False) -> None:
         if self._busy or not isinstance(self._probe, ProbeData):
             return
         self._advance_ads(self._probe)
+
+    def _continue_with_common(self, checked: bool = False) -> None:
+        if self._busy or not isinstance(self._probe, ProbeData):
+            return
+        self._advance_common(self._probe)
 
     def _block(self, decision: SupportedDecision) -> None:
         self.blocked_reason = decision.reason
@@ -541,7 +617,9 @@ class CheckPage(Page):
             self.profile_combo.hide()
             self.continue_button.hide()
             self.documented_label.hide()
+            self.untested_label.hide()
             self.ads_card.hide()
+            self.common_card.hide()
             self.or_profile_label.hide()
             self.hints_card.hide()
         else:
@@ -622,6 +700,10 @@ class CheckPage(Page):
         self.ads_title_label.setText(self.tr("check.ads_title"))
         self.ads_body_label.setText(self.tr("check.ads_body"))
         self.ads_button.setText(self.tr("check.ads_button"))
+        self.common_title_label.setText(self.tr("check.common_title"))
+        self.common_body_label.setText(self.tr("check.common_body"))
+        self.common_button.setText(self.tr("check.common_button"))
+        self.untested_label.setText(self.tr("check.untested_android"))
         self.or_profile_label.setText(self.tr("check.or_profile"))
         self.continue_button.setText(
             self.tr(
@@ -649,6 +731,10 @@ class CheckPage(Page):
         self.ads_title_label.setAccessibleName(self.ads_title_label.text())
         self.ads_body_label.setAccessibleName(self.ads_body_label.text())
         self.ads_button.setAccessibleName(self.ads_button.text())
+        self.common_title_label.setAccessibleName(self.common_title_label.text())
+        self.common_body_label.setAccessibleName(self.common_body_label.text())
+        self.common_button.setAccessibleName(self.common_button.text())
+        self.untested_label.setAccessibleName(self.untested_label.text())
         self.or_profile_label.setAccessibleName(self.or_profile_label.text())
         self.retry_button.setAccessibleName(self.retry_button.text())
 
