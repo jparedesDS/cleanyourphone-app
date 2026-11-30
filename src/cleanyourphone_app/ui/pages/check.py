@@ -7,6 +7,11 @@ with :meth:`SessionController.blocked` before the stop screen is shown; an
 allowed phone records the exact serial, transport, probe and selected profile
 with ``connected`` and then ``checked`` so Backup can never start from a
 half-recorded session.
+
+Every allowed phone is offered the ads path ("only ads and spam") as the
+recommended, primary choice. A phone with a device or documented profile also
+sees the profile review as a second choice; nothing auto-advances, so the
+person always picks the path.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -122,6 +128,40 @@ class CheckPage(Page):
         form.addRow(self.battery_caption, self.battery_label)
         form.addRow(self.connection_caption, self.connection_label)
 
+        self.ads_card = QFrame(self)
+        self.ads_card.setObjectName("DocumentedNotice")
+        ads_layout = QVBoxLayout(self.ads_card)
+        ads_layout.setContentsMargins(16, 14, 16, 14)
+        ads_layout.setSpacing(8)
+        self.ads_title_label = QLabel(self.ads_card)
+        self.ads_title_label.setObjectName("check_ads_title")
+        self.ads_title_label.setProperty("role", "brand")
+        self.ads_title_label.setWordWrap(True)
+        self.ads_body_label = QLabel(self.ads_card)
+        self.ads_body_label.setObjectName("check_ads_body")
+        self.ads_body_label.setProperty("role", "body")
+        self.ads_body_label.setWordWrap(True)
+        self.ads_button = QPushButton(self.ads_card)
+        self.ads_button.setObjectName("check_ads_button")
+        self.ads_button.setProperty("primary", True)
+        self.ads_button.setMinimumHeight(40)
+        self.ads_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ads_button.clicked.connect(self._continue_with_ads)
+        ads_actions = QHBoxLayout()
+        ads_actions.setContentsMargins(0, 0, 0, 0)
+        ads_actions.addWidget(self.ads_button)
+        ads_actions.addStretch(1)
+        ads_layout.addWidget(self.ads_title_label)
+        ads_layout.addWidget(self.ads_body_label)
+        ads_layout.addLayout(ads_actions)
+        self.ads_card.hide()
+
+        self.or_profile_label = QLabel(self)
+        self.or_profile_label.setObjectName("check_or_profile")
+        self.or_profile_label.setProperty("role", "muted")
+        self.or_profile_label.setWordWrap(True)
+        self.or_profile_label.hide()
+
         self.profile_label = QLabel(self)
         self.profile_label.setProperty("role", "body")
         self.profile_label.hide()
@@ -133,7 +173,10 @@ class CheckPage(Page):
 
         self.continue_button = QPushButton(self)
         self.continue_button.setObjectName("check_continue_button")
-        self.continue_button.setProperty("primary", True)
+        # The ads path is the one primary action; the profile review is the
+        # second choice.
+        self.continue_button.setProperty("primary", False)
+        self.continue_button.setMinimumHeight(40)
         self.continue_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.continue_button.clicked.connect(self._continue_with_profile)
         self.continue_button.hide()
@@ -172,6 +215,8 @@ class CheckPage(Page):
         layout.addWidget(self.body_label)
         layout.addWidget(self.documented_label)
         layout.addWidget(details)
+        layout.addWidget(self.ads_card)
+        layout.addWidget(self.or_profile_label)
         layout.addLayout(selection)
         layout.addWidget(self.busy_label)
         layout.addWidget(self.error_label)
@@ -224,6 +269,8 @@ class CheckPage(Page):
         self.continue_button.hide()
         self.continue_button.setEnabled(False)
         self.documented_label.hide()
+        self.ads_card.hide()
+        self.or_profile_label.hide()
         self.continue_button.setText(self.tr("check.continue"))
         for label in (
             self.model_label,
@@ -247,18 +294,16 @@ class CheckPage(Page):
             self._block(decision)
             return
 
+        self._show_ads_choice()
+        if decision.reason == "ads_only":
+            return
+
         profile_ids = decision.profile_ids
-        if decision.verification == "documented":
-            if not profile_ids:
-                self._show_error("check.failed")
-                return
-            self._show_profile_choice(profile_ids, documented=True)
-            return
-        if len(profile_ids) == 1:
-            self._advance(result, profile_ids[0])
-            return
         if not profile_ids:
             self._show_error("check.failed")
+            return
+        if decision.verification == "documented":
+            self._show_profile_choice(profile_ids, documented=True)
             return
         self._show_profile_choice(profile_ids)
 
@@ -295,6 +340,33 @@ class CheckPage(Page):
         self._clear_error()
         self._go("backup")
 
+    def _advance_ads(self, probe: ProbeData) -> None:
+        session = self.context.session
+        serial = session.serial
+        transport = session.transport
+        if not isinstance(serial, str) or not serial.strip() or transport is None:
+            self._show_error("check.failed")
+            return
+        try:
+            session.connected(serial, transport, probe, None, "device", path="ads")
+            session.checked(probe)
+        except (SessionError, ValueError, TypeError):
+            self._show_error("check.failed")
+            return
+
+        self._completed = True
+        self._clear_error()
+        self._go("backup")
+
+    def _show_ads_choice(self) -> None:
+        self.ads_card.show()
+        self.ads_button.setEnabled(True)
+
+    def _continue_with_ads(self, checked: bool = False) -> None:
+        if self._busy or not isinstance(self._probe, ProbeData):
+            return
+        self._advance_ads(self._probe)
+
     def _block(self, decision: SupportedDecision) -> None:
         self.blocked_reason = decision.reason
         self.blocked_decision = decision
@@ -328,11 +400,13 @@ class CheckPage(Page):
             placeholder.setEnabled(False)
         for profile_id in profile_ids:
             self.profile_combo.addItem(profile_id, profile_id)
-        # A documented profile is never auto-advanced, even when it is the only
-        # match. Preselect it so the person can read the warning and continue.
-        self.profile_combo.setCurrentIndex(1 if documented and len(profile_ids) == 1 else 0)
+        # Nothing auto-advances: the person picks the ads path or the profile
+        # review. A single match is preselected so the second choice is one
+        # click away.
+        self.profile_combo.setCurrentIndex(1 if len(profile_ids) == 1 else 0)
         self.profile_combo.blockSignals(False)
 
+        self.or_profile_label.show()
         self.profile_label.show()
         self.profile_combo.show()
         self.continue_button.show()
@@ -370,6 +444,8 @@ class CheckPage(Page):
             self.profile_combo.hide()
             self.continue_button.hide()
             self.documented_label.hide()
+            self.ads_card.hide()
+            self.or_profile_label.hide()
         else:
             self.busy_label.hide()
         self._update_continue_enabled()
@@ -418,6 +494,10 @@ class CheckPage(Page):
         self.battery_caption.setText(self.tr("check.battery"))
         self.connection_caption.setText(self.tr("check.connection"))
         self.profile_label.setText(self.tr("check.profile"))
+        self.ads_title_label.setText(self.tr("check.ads_title"))
+        self.ads_body_label.setText(self.tr("check.ads_body"))
+        self.ads_button.setText(self.tr("check.ads_button"))
+        self.or_profile_label.setText(self.tr("check.or_profile"))
         self.continue_button.setText(
             self.tr(
                 "check.continue_documented"
@@ -440,6 +520,10 @@ class CheckPage(Page):
         self.profile_label.setAccessibleName(self.profile_label.text())
         self.profile_combo.setAccessibleName(self.profile_label.text())
         self.continue_button.setAccessibleName(self.continue_button.text())
+        self.ads_title_label.setAccessibleName(self.ads_title_label.text())
+        self.ads_body_label.setAccessibleName(self.ads_body_label.text())
+        self.ads_button.setAccessibleName(self.ads_button.text())
+        self.or_profile_label.setAccessibleName(self.or_profile_label.text())
         self.retry_button.setAccessibleName(self.retry_button.text())
 
 

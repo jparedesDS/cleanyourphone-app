@@ -8,6 +8,10 @@ batch is in flight, and a failure shows the packages that are actually still
 disabled instead of claiming the phone is unchanged. The controller also takes
 local before/after measurements; they are part of the summary and never gate or
 undo a package write.
+
+On the ads path the page sends the reviewed ``(package, action)`` pairs to
+:meth:`ApplyController.run_ads`: ``disable`` and ``silence`` batches of at most
+five, with the same verification, stop flag and failure report.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from cleanyourphone_app.domain.apply import (
     ApplyProgress,
     ApplyResult,
     ApplySummary,
+    ads_batches,
 )
 from cleanyourphone_app.domain.batches import split_batches
 from cleanyourphone_app.domain.session import SessionError
@@ -71,6 +76,9 @@ class ApplyPage(Page):
         self._total_batches = 0
         self._batch_size = 5
         self._documented = False
+        self._ads_path = False
+        self._changes: tuple[tuple[str, str], ...] = ()
+        self._manual: tuple[tuple[str, str], ...] = ()
         self._status_key: str | None = None
         self._status_kwargs: dict[str, object] = {}
         self._error_key: str | None = None
@@ -241,8 +249,14 @@ class ApplyPage(Page):
             return
 
         selected = session.selected_packages
+        ads_path = session.path == "ads"
+        changes = tuple(session.ads_actions) if ads_path else ()
         profile_id = session.profile_id
-        if not isinstance(profile_id, str) or not profile_id.strip():
+        if ads_path:
+            if not changes:
+                self._show_error("apply.not_ready")
+                return
+        elif not isinstance(profile_id, str) or not profile_id.strip():
             self._show_error("apply.not_ready")
             return
 
@@ -259,14 +273,13 @@ class ApplyPage(Page):
         self._applied = ()
         self._result = None
         self.last_summary = None
-        self._documented = session.verification == "documented"
+        self._ads_path = ads_path
+        self._changes = changes
+        self._manual = tuple(session.manual_steps) if ads_path else ()
+        self._documented = not ads_path and session.verification == "documented"
         self._batch_size = 1 if self._documented else 5
-        self.body_label.setText(
-            self.tr("apply.body_documented" if self._documented else "apply.body")
-        )
-        self._total_batches = len(
-            split_batches(self._selected, self._batch_size)
-        )
+        self.body_label.setText(self.tr(self._body_key()))
+        self._total_batches = self._count_batches()
         self._batch_index = 1
         self._fill_packages()
         self._render_batch()
@@ -282,6 +295,20 @@ class ApplyPage(Page):
             self._controller = controller
 
         ads_provider = self._ads_provider
+
+        if ads_path:
+
+            def call() -> ApplyResult:
+                return controller.run_ads(
+                    changes,
+                    on_progress=self.progress_ready.emit,
+                    should_stop=lambda: self._stop_requested,
+                )
+
+            if not self._call.start(call):
+                self._set_busy(False)
+                self._show_error("apply.not_ready")
+            return
 
         def call() -> ApplyResult:
             return controller.run(
@@ -312,11 +339,15 @@ class ApplyPage(Page):
     def _finish_done(self, *, stopped: bool) -> None:
         if self._result is None:
             return
+        silence = {pkg for pkg, action in self._changes if action == "silence"}
         summary = ApplySummary(
             result=self._result,
             applied=tuple(self._applied),
             selected=tuple(self._selected),
             stopped=stopped,
+            path="ads" if self._ads_path else "profile",
+            silenced=tuple(p for p in self._applied if p in silence),
+            manual=self._manual,
         )
         self.last_summary = summary
         self.completed.emit(summary)
@@ -411,15 +442,29 @@ class ApplyPage(Page):
 
     # ------------------------------------------------------------------ state
 
+    def _body_key(self) -> str:
+        if self._ads_path:
+            return "apply.body_ads"
+        return "apply.body_documented" if self._documented else "apply.body"
+
+    def _count_batches(self) -> int:
+        if self._ads_path:
+            return len(ads_batches(self._changes, 5)) if self._changes else 0
+        return len(split_batches(self._selected, self._batch_size))
+
     def _sync_from_session(self) -> None:
-        selected = tuple(self.context.session.selected_packages)
+        session = self.context.session
+        selected = tuple(session.selected_packages)
         self._selected = selected
-        self._documented = self.context.session.verification == "documented"
-        self._batch_size = 1 if self._documented else 5
-        self.body_label.setText(
-            self.tr("apply.body_documented" if self._documented else "apply.body")
+        self._ads_path = session.path == "ads"
+        self._changes = tuple(session.ads_actions) if self._ads_path else ()
+        self._manual = tuple(session.manual_steps) if self._ads_path else ()
+        self._documented = (
+            not self._ads_path and session.verification == "documented"
         )
-        self._total_batches = len(split_batches(selected, self._batch_size))
+        self._batch_size = 1 if self._documented else 5
+        self.body_label.setText(self.tr(self._body_key()))
+        self._total_batches = self._count_batches()
         self._batch_index = 1
         self._fill_packages()
         self._render_batch()
@@ -429,8 +474,18 @@ class ApplyPage(Page):
 
     def _fill_packages(self) -> None:
         self.package_list.clear()
+        actions = dict(self._changes)
         for package in self._selected:
-            item = QListWidgetItem(package, self.package_list)
+            text = package
+            action = actions.get(package)
+            if action is not None:
+                key = (
+                    "ads_review.action_silence"
+                    if action == "silence"
+                    else "ads_review.action_disable"
+                )
+                text = f"{package} \u2014 {self.tr(key)}"
+            item = QListWidgetItem(text, self.package_list)
             item.setToolTip(package)
         self.package_list.setVisible(bool(self._selected))
         self.packages_caption.setVisible(bool(self._selected))
@@ -486,17 +541,7 @@ class ApplyPage(Page):
         self.error_label.setText(self.tr(key))
         self.error_label.show()
 
-        if result.remaining_disabled:
-            self.remaining_label.setText(
-                self.tr(
-                    "apply.remaining_disabled",
-                    packages=", ".join(result.remaining_disabled),
-                )
-            )
-        elif result.rollback_verified:
-            self.remaining_label.setText(self.tr("apply.rollback_verified"))
-        else:
-            self.remaining_label.setText(self.tr("apply.state_unknown"))
+        self.remaining_label.setText(remaining_text(self.tr, result))
         self.remaining_label.show()
         self.undo_button.show()
         self.stopping_label.hide()
@@ -532,6 +577,9 @@ class ApplyPage(Page):
         self._applied = ()
         self._result = None
         self._ads_provider = None
+        self._ads_path = False
+        self._changes = ()
+        self._manual = ()
         self._controller = None
         self.last_summary = None
         self._batch_index = 1
@@ -556,9 +604,7 @@ class ApplyPage(Page):
 
     def retranslate(self) -> None:
         self.title_label.setText(self.tr("apply.title"))
-        self.body_label.setText(
-            self.tr("apply.body_documented" if self._documented else "apply.body")
-        )
+        self.body_label.setText(self.tr(self._body_key()))
         self.do_not_close_label.setText(self.tr("apply.do_not_close"))
         self.packages_caption.setText(self.tr("apply.packages"))
         self.empty_label.setText(self.tr("apply.empty_selection"))
@@ -587,4 +633,37 @@ class ApplyPage(Page):
         self.undo_button.setAccessibleName(self.undo_button.text())
 
 
-__all__ = ["ApplyPage"]
+def remaining_text(tr, result: ApplyResult) -> str:
+    """What the phone still has changed after a failed or stopped run.
+
+    Disabled packages come from re-reading the phone. Silenced packages are
+    the ones the CLI silenced in earlier, verified batches; a failed silence
+    batch is reported as unknown because there is no read-back for it.
+    """
+    lines: list[str] = []
+    if result.remaining_disabled:
+        lines.append(
+            tr(
+                "apply.remaining_disabled",
+                packages=", ".join(result.remaining_disabled),
+            )
+        )
+    if result.remaining_silenced:
+        lines.append(
+            tr(
+                "apply.remaining_silenced",
+                packages=", ".join(result.remaining_silenced),
+            )
+        )
+    if result.failed_action == "silence" and result.failed_batch:
+        lines.append(
+            tr("apply.silence_unknown", packages=", ".join(result.failed_batch))
+        )
+    if lines:
+        return "\n".join(lines)
+    if result.rollback_verified:
+        return tr("apply.rollback_verified")
+    return tr("apply.state_unknown")
+
+
+__all__ = ["ApplyPage", "remaining_text"]

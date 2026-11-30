@@ -27,10 +27,16 @@ def decide_support(probe: ProbeData) -> SupportedDecision:
     """Return whether the app may change packages on this phone.
 
     ``reason`` is a stable token for the UI: ``tv``, ``managed_unknown``,
-    ``managed``, ``users_unknown``, ``multi_user``, ``android_too_old``,
-    ``documented`` or ``no_device_profile``. Only ``no_device_profile`` links to
-    the skill site; the other blockers are safety rules the skill cannot bypass
-    either.
+    ``managed``, ``users_unknown``, ``multi_user`` and ``android_too_old``
+    block the phone (safety rules the skill cannot bypass either);
+    ``supported``, ``documented`` and ``ads_only`` allow it.
+
+    Every allowed phone can take the ads path ("only ads and spam"): a
+    checklist of the ad and spam apps the CLI finds on that phone, applied
+    through the same guarded ``disable``/``silence`` commands. ``ads_only``
+    means there is no device or documented profile, so the ads path is the only
+    one offered. A phone with a profile keeps its reason and the UI offers both
+    paths.
 
     A documented profile is allowed into the manual review, never auto-apply.
     The UI must show its warning and require an explicit acknowledgement.
@@ -61,8 +67,4 @@ def decide_support(probe: ProbeData) -> SupportedDecision:
             profile_ids=tuple(probe.documented_profiles),
             verification="documented",
         )
-    return SupportedDecision(
-        allowed=False,
-        reason="no_device_profile",
-        link=SKILL_URL,
-    )
+    return SupportedDecision(allowed=True, reason="ads_only")

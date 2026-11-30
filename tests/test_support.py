@@ -1,3 +1,5 @@
+import pytest
+
 from cleanyourphone_app.domain.models import ProbeData
 from cleanyourphone_app.domain.support import SKILL_URL, decide_support
 
@@ -59,11 +61,12 @@ def test_android_tv_is_blocked():
     assert decision.reason == "tv"
 
 
-def test_no_device_profile_links_to_the_skill_site():
+def test_no_device_profile_gets_the_ads_path():
     decision = decide_support(probe(auto_apply_profiles=()))
-    assert decision.allowed is False
-    assert decision.reason == "no_device_profile"
-    assert decision.link == "https://cleanyourphone.org/"
+    assert decision.allowed is True
+    assert decision.reason == "ads_only"
+    assert decision.profile_ids == ()
+    assert decision.link is None
 
 
 def test_skill_url_is_the_public_site():
@@ -118,3 +121,35 @@ def test_old_android_wins_over_missing_profile():
     decision = decide_support(probe(sdk=25, auto_apply_profiles=()))
     assert decision.reason == "android_too_old"
     assert decision.link is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "allowed", "reason"),
+    [
+        ({"is_tv": True}, False, "tv"),
+        ({"managed": None}, False, "managed_unknown"),
+        ({"managed": True}, False, "managed"),
+        ({"users": None}, False, "users_unknown"),
+        ({"users": 2}, False, "multi_user"),
+        ({"sdk": 25}, False, "android_too_old"),
+        # A blocker always wins, even with no profile at all.
+        ({"sdk": 25, "auto_apply_profiles": ()}, False, "android_too_old"),
+        ({"is_tv": True, "auto_apply_profiles": ()}, False, "tv"),
+        ({"users": 2, "auto_apply_profiles": ()}, False, "multi_user"),
+        ({"managed": True, "auto_apply_profiles": ()}, False, "managed"),
+        ({}, True, "supported"),
+        (
+            {"auto_apply_profiles": (), "documented_profiles": ("doc",)},
+            True,
+            "documented",
+        ),
+        ({"auto_apply_profiles": ()}, True, "ads_only"),
+        ({"auto_apply_profiles": (), "profiles": (), "sdk": 26}, True, "ads_only"),
+    ],
+)
+def test_support_decision_table(overrides, allowed, reason):
+    decision = decide_support(probe(**overrides))
+    assert decision.allowed is allowed
+    assert decision.reason == reason
+    if reason == "ads_only":
+        assert decision.profile_ids == ()

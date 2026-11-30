@@ -1,5 +1,6 @@
 """Feature pages registered into the main window stack."""
 
+from .ads_review import AdsReviewPage
 from .apply import ApplyPage
 from .backup import BackupPage
 from .base import Page
@@ -14,6 +15,7 @@ from .welcome import WelcomePage
 __all__ = [
     "ANDROID_SDK_TERMS_URL",
     "SAFETY_DOCS_URL",
+    "AdsReviewPage",
     "ApplyPage",
     "BackupPage",
     "BlockedPage",

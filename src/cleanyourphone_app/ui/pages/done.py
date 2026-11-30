@@ -6,6 +6,11 @@ confirmation only after showing the ``restore --dry-run`` summary. If the
 journal restore fails, the page offers the backup fallback explicitly, with a
 warning that it reconstructs state from the backup instead of the journal, and
 never retries by itself.
+
+On the ads path the count separates disabled from silenced apps, and the
+notification steps the person did on the phone themselves (Android 8-12) are
+listed apart under "You turned these off yourself", with how to turn them back
+on. They are not part of undo: the app never changed them.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from cleanyourphone_app.domain.apply import (
     UndoResult,
 )
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.pages.apply import remaining_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.workers import BackgroundCall
 
@@ -196,6 +202,31 @@ class DonePage(Page):
         bench_layout.addWidget(self.bench_caveat_label)
         self.bench_card.hide()
 
+        self.manual_card = QFrame(self)
+        self.manual_card.setObjectName("DocumentedNotice")
+        manual_layout = QVBoxLayout(self.manual_card)
+        manual_layout.setContentsMargins(16, 14, 16, 14)
+        manual_layout.setSpacing(6)
+        self.manual_title_label = QLabel(self.manual_card)
+        self.manual_title_label.setObjectName("done_manual_title")
+        self.manual_title_label.setProperty("role", "brand")
+        self.manual_title_label.setWordWrap(True)
+        self.manual_list_label = QLabel(self.manual_card)
+        self.manual_list_label.setObjectName("done_manual_list")
+        self.manual_list_label.setProperty("role", "body")
+        self.manual_list_label.setWordWrap(True)
+        self.manual_list_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.manual_how_label = QLabel(self.manual_card)
+        self.manual_how_label.setObjectName("done_manual_how")
+        self.manual_how_label.setProperty("role", "muted")
+        self.manual_how_label.setWordWrap(True)
+        manual_layout.addWidget(self.manual_title_label)
+        manual_layout.addWidget(self.manual_list_label)
+        manual_layout.addWidget(self.manual_how_label)
+        self.manual_card.hide()
+
         self.summary_warning_label = QLabel(self)
         self.summary_warning_label.setObjectName("done_summary_warning")
         self.summary_warning_label.setProperty("role", "error")
@@ -324,6 +355,7 @@ class DonePage(Page):
         layout.addWidget(self.ads_label)
         layout.addWidget(self.ads_caveat_label)
         layout.addWidget(self.bench_card)
+        layout.addWidget(self.manual_card)
         layout.addWidget(self.summary_warning_label)
         layout.addWidget(self.error_label)
         layout.addWidget(self.remaining_caption)
@@ -358,10 +390,21 @@ class DonePage(Page):
             return
 
         result = summary.result
-        self.count_label.setText(
-            self.tr("done.count", count=len(summary.applied))
-        )
+        if summary.path == "ads":
+            silenced = len(summary.silenced)
+            self.count_label.setText(
+                self.tr(
+                    "done.count_ads",
+                    disabled=len(summary.applied) - silenced,
+                    silenced=silenced,
+                )
+            )
+        else:
+            self.count_label.setText(
+                self.tr("done.count", count=len(summary.applied))
+            )
         self.count_label.show()
+        self._render_manual(summary)
         self.verified_label.setText(self.tr("done.verified"))
         self.verified_label.setVisible(
             isinstance(result.verify, dict)
@@ -421,18 +464,26 @@ class DonePage(Page):
     def _render_remaining(self, result: ApplyResult) -> None:
         self.remaining_caption.setText(self.tr("done.remaining_caption"))
         self.remaining_caption.show()
-        if result.remaining_disabled:
-            self.remaining_label.setText(
-                self.tr(
-                    "apply.remaining_disabled",
-                    packages=", ".join(result.remaining_disabled),
-                )
-            )
-        elif result.rollback_verified:
-            self.remaining_label.setText(self.tr("apply.rollback_verified"))
-        else:
-            self.remaining_label.setText(self.tr("apply.state_unknown"))
+        self.remaining_label.setText(remaining_text(self.tr, result))
         self.remaining_label.show()
+
+    def _render_manual(self, summary: ApplySummary) -> None:
+        """List the steps the person did on the phone, apart from our changes."""
+        if not summary.manual:
+            self.manual_card.hide()
+            return
+        self.manual_title_label.setText(self.tr("done.manual_title"))
+        self.manual_list_label.setText(
+            "\n".join(f"\u2022 {name} ({package})" for package, name in summary.manual)
+        )
+        self.manual_how_label.setText(self.tr("done.manual_how"))
+        for label in (
+            self.manual_title_label,
+            self.manual_list_label,
+            self.manual_how_label,
+        ):
+            label.setAccessibleName(label.text())
+        self.manual_card.show()
 
     def _render_backup(self) -> None:
         path = self.backup
@@ -744,6 +795,7 @@ class DonePage(Page):
         self.summary_warning_label.hide()
         self._hide_ads()
         self._hide_bench()
+        self.manual_card.hide()
         self.verified_label.hide()
         self.backup_caption.hide()
         self.backup_label.clear()

@@ -1180,3 +1180,16 @@ def test_preview_failure_keeps_the_failed_summary_and_scoped_copy(qtbot):
     assert "no se ha cambiado nada" not in text
     assert "nothing has been changed" not in text
     assert "deshacer" in text
+
+
+def test_profile_path_done_never_shows_the_ads_manual_card(qtbot):
+    context = review_context(("com.example.a",))
+    page = DonePage(context, controller=FakeUndoController())
+    qtbot.addWidget(page)
+
+    page.show_summary(make_summary())
+    page.show()
+
+    assert context.session.path == "profile"
+    assert page.manual_card.isVisibleTo(page) is False
+    assert page.count_label.text().endswith("apps desactivadas")

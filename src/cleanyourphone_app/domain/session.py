@@ -5,6 +5,13 @@ offers a USB/Wi-Fi switch mid-session because the CLI keys backups and its undo
 journal by serial, and a wireless port can change after a reconnect. Apply is
 only allowed after a backup, a profile and a non-empty package selection have
 all been recorded.
+
+A session follows one of two paths. ``profile`` reviews a device or documented
+profile and only disables packages. ``ads`` ("only ads and spam") works on any
+supported phone without a profile: the person ticks ad and spam apps from the
+CLI's ``ads`` list, and each one is either disabled or silenced. Steps the
+person does on the phone themselves (silencing on Android 8-12) are recorded
+apart and are never sent to the CLI.
 """
 
 from __future__ import annotations
@@ -15,6 +22,9 @@ from pathlib import Path
 
 from .models import ProbeData
 from .support import SupportedDecision
+
+PATHS: tuple[str, ...] = ("profile", "ads")
+ADS_ACTIONS: tuple[str, ...] = ("disable", "silence")
 
 
 class Transport(StrEnum):
@@ -88,6 +98,9 @@ class SessionController:
         self.verification: str = "device"
         self.backup_path: Path | None = None
         self.selected_packages: tuple[str, ...] = ()
+        self.path: str = "profile"
+        self.ads_actions: tuple[tuple[str, str], ...] = ()
+        self.manual_steps: tuple[tuple[str, str], ...] = ()
         self.completed_batches = 0
         self.blocked_reason: str | None = None
         self.blocked_link: str | None = None
@@ -156,12 +169,14 @@ class SessionController:
         probe: ProbeData,
         profile_id: str | None = None,
         verification: str = "device",
+        path: str = "profile",
     ) -> None:
         """Record the exact device the rest of the session will talk to.
 
         ``verification`` is ``device`` for a tested build or ``documented`` for
         a manual, one-package-at-a-time review. The UI never treats a
-        documented profile as auto-applicable.
+        documented profile as auto-applicable. ``path`` is ``profile`` or
+        ``ads``; the ads path never carries a profile.
         """
         self._require_state(
             SessionState.WELCOME,
@@ -177,12 +192,20 @@ class SessionController:
         checked_transport = self._require_transport(transport)
         if verification not in ("device", "documented"):
             raise ValueError("verification must be 'device' or 'documented'")
+        if path not in PATHS:
+            raise ValueError("path must be 'profile' or 'ads'")
+        if path == "ads":
+            checked_profile = None
+            verification = "device"
 
         self.transport = checked_transport
         self.serial = checked_serial
         self.probe = checked_probe
         self.profile_id = checked_profile
         self.verification = verification
+        self.path = path
+        self.ads_actions = ()
+        self.manual_steps = ()
         self.blocked_reason = None
         self.blocked_link = None
         self.error_message = None
@@ -252,6 +275,9 @@ class SessionController:
         self.verification = "device"
         self.backup_path = None
         self.selected_packages = ()
+        self.path = "profile"
+        self.ads_actions = ()
+        self.manual_steps = ()
         self.completed_batches = 0
         self.blocked_reason = None
         self.blocked_link = None
@@ -280,6 +306,8 @@ class SessionController:
             SessionState.REVIEW,
             action="choose packages",
         )
+        if self.path == "ads":
+            raise InvalidTransition("the ads path records (package, action) pairs")
         if isinstance(packages, (str, bytes)):
             raise TypeError("selection must be a collection of package ids")
 
@@ -295,15 +323,69 @@ class SessionController:
         self.selected_packages = tuple(selected)
         return self.selected_packages
 
+    def set_ads_selection(
+        self,
+        changes: Iterable[tuple[str, str]],
+        manual: Iterable[tuple[str, str]] = (),
+    ) -> tuple[tuple[str, str], ...]:
+        """Store the ticked ads rows as ``(package, action)`` pairs.
+
+        ``action`` is ``disable`` or ``silence``; anything else is refused so
+        an unknown action can never reach the CLI. ``manual`` holds
+        ``(package, name)`` pairs the person handles on the phone themselves;
+        they are kept for the Done page only and are never applied.
+        """
+        self._require_state(
+            SessionState.BACKUP,
+            SessionState.REVIEW,
+            action="choose ads changes",
+        )
+        if self.path != "ads":
+            raise InvalidTransition("ads changes belong to the ads path")
+        if isinstance(changes, (str, bytes)) or isinstance(manual, (str, bytes)):
+            raise TypeError("changes must be a collection of (package, action)")
+
+        pairs: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for item in changes:
+            package, action = item
+            _require_text(package, "package id")
+            if action not in ADS_ACTIONS:
+                raise ValueError(f"unknown ads action {action!r}")
+            if package in seen:
+                continue
+            seen.add(package)
+            pairs.append((package, action))
+
+        steps: list[tuple[str, str]] = []
+        for item in manual:
+            package, name = item
+            _require_text(package, "package id")
+            if package in seen:
+                raise ValueError("a manual step cannot also be applied")
+            steps.append((package, str(name or package)))
+
+        self.ads_actions = tuple(pairs)
+        self.selected_packages = tuple(package for package, _action in pairs)
+        self.manual_steps = tuple(steps)
+        return self.ads_actions
+
     def can_apply(self) -> bool:
-        """Apply needs a review, a backup, a profile and at least one package."""
-        return (
+        """Apply needs a review, a backup, a probe and at least one change.
+
+        The profile path also needs a profile; the ads path needs its
+        ``(package, action)`` pairs instead.
+        """
+        if not (
             self.state is SessionState.REVIEW
             and self.backup_path is not None
             and isinstance(self.probe, ProbeData)
-            and bool(self.profile_id)
             and bool(self.selected_packages)
-        )
+        ):
+            return False
+        if self.path == "ads":
+            return bool(self.ads_actions)
+        return bool(self.profile_id)
 
     def can_undo(self) -> bool:
         """Undo needs the exact serial and a backup from this session."""

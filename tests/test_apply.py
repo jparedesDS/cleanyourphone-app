@@ -731,3 +731,142 @@ def test_apply_result_is_frozen():
 
     with pytest.raises(FrozenInstanceError):
         result.completed = False  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# Ads path: disable and silence batches, no profile
+# ---------------------------------------------------------------------------
+
+
+class FakeAdsApplyCli(FakeApplyCli):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.silence_calls: list[tuple[str, ...]] = []
+        self.silence_results: list[int] = []
+
+    def silence(self, packages) -> CliResult:
+        batch = tuple(packages)
+        self.silence_calls.append(batch)
+        returncode = self.silence_results.pop(0) if self.silence_results else 0
+        result = CliResult(("silence", *batch), returncode, "", "")
+        self.calls.append(result)
+        return result
+
+
+def ads_changes(disable: int, silence: int) -> list[tuple[str, str]]:
+    return [(f"d{i}", "disable") for i in range(disable)] + [
+        (f"s{i}", "silence") for i in range(silence)
+    ]
+
+
+def test_ads_batches_split_by_action_and_size():
+    from cleanyourphone_app.domain.apply import ads_batches
+
+    changes = [("s0", "silence"), *ads_changes(7, 0), ("s1", "silence")]
+    assert ads_batches(changes) == [
+        ("disable", ("d0", "d1", "d2", "d3", "d4")),
+        ("disable", ("d5", "d6")),
+        ("silence", ("s0", "s1")),
+    ]
+
+
+def test_ads_batches_never_accept_an_unknown_action():
+    from cleanyourphone_app.domain.apply import ads_batches
+
+    with pytest.raises(ValueError):
+        ads_batches([("a", "disable"), ("b", "uninstall")])
+
+
+def test_run_ads_sends_disable_and_silence_in_batches_of_five_and_verifies_each():
+    cli = FakeAdsApplyCli()
+    controller = ApplyController(cli, backup=BACKUP)
+    progress: list[ApplyProgress] = []
+
+    result = controller.run_ads(ads_changes(6, 7), on_progress=progress.append)
+
+    assert result.completed is True
+    assert cli.disable_calls == [("d0", "d1", "d2", "d3", "d4"), ("d5",)]
+    assert cli.silence_calls == [("s0", "s1", "s2", "s3", "s4"), ("s5", "s6")]
+    assert all(len(batch) <= 5 for batch in cli.disable_calls + cli.silence_calls)
+    assert cli.verify_calls == 4
+    assert cli.plan_calls == []  # no profile on the ads path
+    assert cli.bench_snapshot_calls == []
+    assert [p.action for p in progress if p.phase == "done"] == [
+        "disable",
+        "disable",
+        "silence",
+        "silence",
+    ]
+    assert progress[-1].completed == tuple(p for p, _a in ads_changes(6, 7))
+
+
+def test_run_ads_stops_on_the_first_failed_batch_and_rereads_the_phone():
+    cli = FakeAdsApplyCli()
+    cli.disable_results = [0, 1]
+    cli.list_disabled_result = {"d0", "d1", "d2", "d3", "d4", "other"}
+    controller = ApplyController(cli, backup=BACKUP)
+
+    result = controller.run_ads(ads_changes(7, 3))
+
+    assert result.completed is False
+    assert result.failed_batch == ("d5", "d6")
+    assert result.failed_action == "disable"
+    assert result.remaining_disabled == ("d0", "d1", "d2", "d3", "d4")
+    assert result.remaining_silenced == ()
+    assert result.rollback_verified is False
+    assert cli.silence_calls == []  # nothing after the failure
+
+
+def test_run_ads_failed_silence_batch_keeps_the_disabled_and_is_never_verified_clean():
+    cli = FakeAdsApplyCli()
+    cli.silence_results = [0, 1]
+    cli.list_disabled_result = {"d0"}
+    controller = ApplyController(cli, backup=BACKUP)
+
+    result = controller.run_ads(ads_changes(1, 7))
+
+    assert result.completed is False
+    assert result.failed_action == "silence"
+    assert result.failed_batch == ("s5", "s6")
+    assert result.remaining_disabled == ("d0",)
+    assert result.remaining_silenced == ("s0", "s1", "s2", "s3", "s4")
+    assert result.rollback_verified is False
+
+
+def test_run_ads_a_failed_verify_stops_before_the_next_batch():
+    cli = FakeAdsApplyCli()
+    cli.verify_queue = [[{"check": "Device", "status": "FAIL", "detail": "x"}]]
+    controller = ApplyController(cli, backup=BACKUP)
+
+    result = controller.run_ads(ads_changes(2, 2))
+
+    assert result.completed is False
+    assert result.failed_batch == ("d0", "d1")
+    assert cli.silence_calls == []
+
+
+def test_run_ads_stop_between_batches_sends_nothing_more():
+    cli = FakeAdsApplyCli()
+    controller = ApplyController(cli, backup=BACKUP)
+    calls = {"n": 0}
+
+    def should_stop() -> bool:
+        calls["n"] += 1
+        return calls["n"] > 1
+
+    result = controller.run_ads(ads_changes(5, 2), should_stop=should_stop)
+
+    assert result.completed is False
+    assert result.failed_batch is None
+    assert cli.disable_calls == [("d0", "d1", "d2", "d3", "d4")]
+    assert cli.silence_calls == []
+
+
+def test_run_ads_rejects_an_empty_or_unknown_selection_before_any_write():
+    cli = FakeAdsApplyCli()
+    controller = ApplyController(cli, backup=BACKUP)
+    with pytest.raises(ValueError):
+        controller.run_ads([])
+    with pytest.raises(ValueError):
+        controller.run_ads([("a", "hide")])
+    assert cli.calls == []

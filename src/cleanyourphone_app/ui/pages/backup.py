@@ -246,7 +246,8 @@ class BackupPage(Page):
         self.path_caption.show()
         self.path_label.setText(str(folder))
         self.path_label.show()
-        self._go("review")
+        # The backup is mandatory on both paths; only the review differs.
+        self._go("ads_review" if self.context.session.path == "ads" else "review")
 
     def _backup_failed(self, error: object) -> None:
         logging.getLogger(LOGGER_NAME).warning(

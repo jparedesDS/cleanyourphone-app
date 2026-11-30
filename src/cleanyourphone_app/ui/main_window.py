@@ -46,6 +46,7 @@ from cleanyourphone_app.services.updates import (
     launch_update_helper,
 )
 from cleanyourphone_app.ui.dialogs import FeedbackDialog
+from cleanyourphone_app.ui.pages.ads_review import AdsReviewPage
 from cleanyourphone_app.ui.pages.apply import ApplyPage
 from cleanyourphone_app.ui.pages.backup import BackupPage
 from cleanyourphone_app.ui.pages.blocked import SAFETY_DOCS_URL, BlockedPage
@@ -71,7 +72,13 @@ FLOW_PAGES: tuple[str, ...] = (
     "done",
 )
 
-PAGE_NAMES: tuple[str, ...] = (*FLOW_PAGES, "blocked", "error", "setup")
+PAGE_NAMES: tuple[str, ...] = (
+    *FLOW_PAGES,
+    "ads_review",
+    "blocked",
+    "error",
+    "setup",
+)
 
 PAGE_ALIASES: dict[str, str] = {
     "connecting": "connect",
@@ -85,6 +92,7 @@ STEP_FOR_PAGE: dict[str, str] = {
     "check": "check",
     "backup": "backup",
     "review": "review",
+    "ads_review": "review",
     "apply": "apply",
     "done": "done",
     "setup": "welcome",
@@ -152,6 +160,7 @@ class MainWindow(QMainWindow):
         self.check_page: CheckPage | None = None
         self.backup_page: BackupPage | None = None
         self.review_page: ReviewPage | None = None
+        self.ads_review_page: AdsReviewPage | None = None
         self.apply_page: ApplyPage | None = None
         self.done_page: DonePage | None = None
         self.blocked_page: BlockedPage | None = None
@@ -350,6 +359,9 @@ class MainWindow(QMainWindow):
             self.context, catalog=self.context.package_catalog
         )
         self.register_page("review", self.review_page)
+
+        self.ads_review_page = AdsReviewPage(self.context)
+        self.register_page("ads_review", self.ads_review_page)
 
         self.apply_page = ApplyPage(self.context)
         self.apply_page.completed.connect(self._present_done)
@@ -659,6 +671,7 @@ class MainWindow(QMainWindow):
         for page in (
             self.backup_page,
             self.review_page,
+            self.ads_review_page,
             self.apply_page,
             self.done_page,
         ):
@@ -724,6 +737,7 @@ class MainWindow(QMainWindow):
             self.check_page,
             self.backup_page,
             self.review_page,
+            self.ads_review_page,
             self.apply_page,
             self.done_page,
         ):

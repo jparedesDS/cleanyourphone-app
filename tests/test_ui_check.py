@@ -123,14 +123,28 @@ def patch_desktop_services(monkeypatch) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_supported_phone_advances_to_backup(qtbot, fake_cli, fake_context):
+def test_supported_phone_offers_both_paths_ads_first(qtbot, fake_cli, fake_context):
     fake_cli.probe_result = probe(auto_apply_profiles=("pixel-8",))
     page = CheckPage(fake_context, fake_cli)
     qtbot.addWidget(page)
 
     run_check(qtbot, page)
 
+    # Nothing auto-advances: the ads path is the primary choice and the
+    # profile review is the second one, preselected.
+    assert page.next_page is None
+    assert page.ads_card.isHidden() is False
+    assert page.ads_button.property("primary") is True
+    assert page.continue_button.property("primary") is False
+    assert page.ads_button.text() == "Clean only ads and spam"
+    assert page.profile_combo.currentData() == "pixel-8"
+    assert page.continue_button.isEnabled() is True
+    assert fake_context.session.state is SessionState.CONNECTING
+
+    page.continue_button.click()
+
     assert fake_context.session.profile_id == "pixel-8"
+    assert fake_context.session.path == "profile"
     assert fake_context.session.state is SessionState.BACKUP
     assert fake_context.session.serial == USB_DEVICE.serial
     assert fake_context.session.transport is Transport.USB
@@ -168,21 +182,48 @@ def test_documented_profile_shows_warning_and_requires_continue(
     assert fake_context.session.state is SessionState.BACKUP
 
 
-def test_no_profile_shows_skill_link(qtbot, fake_cli, fake_context):
-    fake_cli.probe_result = probe(auto_apply_profiles=())
+def test_no_profile_offers_only_the_ads_path(qtbot, fake_cli, fake_context):
+    fake_cli.probe_result = probe(auto_apply_profiles=(), profiles=())
     page = CheckPage(fake_context, fake_cli)
     qtbot.addWidget(page)
 
     run_check(qtbot, page)
 
-    assert page.next_page == "blocked"
-    assert page.blocked_link == "https://cleanyourphone.org/"
-    assert page.blocked_reason == "no_device_profile"
-    assert fake_context.session.state is SessionState.BLOCKED
-    assert fake_context.session.blocked_reason == "no_device_profile"
-    assert fake_context.session.blocked_link == SKILL_URL
-    assert fake_context.session.probe is None
+    assert page.next_page is None
+    assert page.blocked_reason is None
+    assert page.ads_card.isHidden() is False
+    assert page.profile_combo.isHidden() is True
+    assert page.continue_button.isHidden() is True
+    assert page.or_profile_label.isHidden() is True
+    assert fake_context.session.state is SessionState.CONNECTING
+
+    page.ads_button.click()
+
+    assert page.next_page == "backup"
+    assert fake_context.session.state is SessionState.BACKUP
+    assert fake_context.session.path == "ads"
     assert fake_context.session.profile_id is None
+    assert fake_context.session.probe is fake_cli.probe_result
+
+
+def test_documented_phone_can_take_the_ads_path(qtbot, fake_cli, fake_context):
+    fake_cli.probe_result = probe(
+        auto_apply_profiles=(), documented_profiles=("pixel-8-documented",)
+    )
+    page = CheckPage(fake_context, fake_cli)
+    qtbot.addWidget(page)
+
+    run_check(qtbot, page)
+
+    assert page.ads_card.isHidden() is False
+    assert page.profile_combo.isHidden() is False
+
+    page.ads_button.click()
+
+    assert fake_context.session.path == "ads"
+    assert fake_context.session.profile_id is None
+    assert fake_context.session.verification == "device"
+    assert fake_context.session.state is SessionState.BACKUP
 
 
 @pytest.mark.parametrize(
@@ -265,6 +306,7 @@ def test_connected_is_recorded_before_checked(qtbot, fake_cli):
     qtbot.addWidget(page)
 
     run_check(qtbot, page)
+    page.continue_button.click()
 
     assert events == ["connected", "checked"]
     assert session.serial == USB_DEVICE.serial
@@ -279,6 +321,7 @@ def test_check_does_not_invent_a_device_without_attach(qtbot, fake_cli):
     qtbot.addWidget(page)
 
     run_check(qtbot, page)
+    page.continue_button.click()
 
     assert page.next_page is None
     assert page.error_label.text() == context.translator.tr("check.failed")
@@ -313,8 +356,8 @@ def test_probe_runs_off_the_ui_thread(qtbot, fake_context):
     assert cli.thread_name != threading.current_thread().name
 
     cli.release.set()
-    qtbot.waitUntil(lambda: page.next_page == "backup", timeout=3000)
     qtbot.waitUntil(lambda: page.busy is False, timeout=3000)
+    qtbot.waitUntil(lambda: page.continue_button.isEnabled(), timeout=3000)
 
 
 def test_probe_failure_shows_retry_and_changes_nothing(qtbot, fake_cli, fake_context):
@@ -335,6 +378,7 @@ def test_probe_failure_shows_retry_and_changes_nothing(qtbot, fake_cli, fake_con
     fake_cli.probe_error = None
     page.retry_button.click()
     qtbot.waitUntil(lambda: page.busy is False, timeout=3000)
+    page.continue_button.click()
 
     assert fake_cli.probe_calls == 2
     assert page.next_page == "backup"
@@ -473,10 +517,12 @@ def test_connect_then_check_reaches_backup_with_the_real_session(qtbot):
     window.connect_page.usb_connect_button.click()
 
     qtbot.waitUntil(
-        lambda: context.session.state is SessionState.BACKUP, timeout=5000
+        lambda: window.check_page.continue_button.isEnabled(), timeout=5000
     )
     qtbot.waitUntil(lambda: window.check_page.busy is False, timeout=3000)
+    window.check_page.continue_button.click()
 
+    assert context.session.state is SessionState.BACKUP
     assert window.current_page_name == "backup"
     assert context.session.serial == USB_DEVICE.serial
     assert context.session.transport is Transport.USB
@@ -486,7 +532,7 @@ def test_connect_then_check_reaches_backup_with_the_real_session(qtbot):
 
 
 def test_window_routes_a_blocked_probe_to_the_blocked_page(qtbot):
-    fake_cli = FakeCli(result=probe(auto_apply_profiles=()))
+    fake_cli = FakeCli(result=probe(is_tv=True))
     context = AppContext.fake(
         translator=Translator("en"),
         cli=fake_cli,
@@ -504,14 +550,40 @@ def test_window_routes_a_blocked_probe_to_the_blocked_page(qtbot):
     qtbot.waitUntil(lambda: window.check_page.busy is False, timeout=3000)
 
     assert window.current_page_name == "blocked"
-    assert window.blocked_page.reason == "no_device_profile"
-    assert window.blocked_page.link == SKILL_URL
-    assert window.blocked_page.skill_button.isVisibleTo(window.blocked_page) is True
-    assert window.check_page.blocked_link == SKILL_URL
+    assert window.blocked_page.reason == "tv"
+    assert window.blocked_page.link == SAFETY_DOCS_URL
+    assert window.blocked_page.skill_button.isVisibleTo(window.blocked_page) is False
+    assert window.check_page.blocked_link == SAFETY_DOCS_URL
+
+
+def test_window_takes_an_unprofiled_phone_to_backup_on_the_ads_path(qtbot):
+    fake_cli = FakeCli(result=probe(auto_apply_profiles=(), profiles=()))
+    context = AppContext.fake(
+        translator=Translator("es"),
+        cli=fake_cli,
+        adb_info=make_info(),
+        device_lister=lambda _info: [USB_DEVICE],
+    )
+    window = MainWindow(context)
+    qtbot.addWidget(window)
+    window.show()
+    window.start_flow()
+
+    qtbot.waitUntil(
+        lambda: window.check_page.ads_card.isVisibleTo(window.check_page),
+        timeout=5000,
+    )
+    assert window.current_page_name == "check"
+    assert window.check_page.ads_button.text() == "Limpiar solo anuncios y spam"
+
+    window.check_page.ads_button.click()
+
+    assert window.current_page_name == "backup"
+    assert context.session.path == "ads"
 
 
 def test_blocked_phone_can_start_a_new_session_after_volver(qtbot):
-    fake_cli = FakeCli(result=probe(auto_apply_profiles=()))
+    fake_cli = FakeCli(result=probe(is_tv=True))
     context = AppContext.fake(
         translator=Translator("en"),
         cli=fake_cli,
@@ -548,9 +620,11 @@ def test_blocked_phone_can_start_a_new_session_after_volver(qtbot):
     window.connect_page.usb_connect_button.click()
 
     qtbot.waitUntil(
-        lambda: context.session.state is SessionState.BACKUP, timeout=5000
+        lambda: window.check_page.continue_button.isEnabled(), timeout=5000
     )
     qtbot.waitUntil(lambda: window.check_page.busy is False, timeout=3000)
+    window.check_page.continue_button.click()
+    assert context.session.state is SessionState.BACKUP
 
     assert window.current_page_name == "backup"
     assert context.session.serial == USB_DEVICE.serial

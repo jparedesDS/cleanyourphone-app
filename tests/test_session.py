@@ -10,7 +10,11 @@ from cleanyourphone_app.domain.session import (
     Transport,
     TransportLocked,
 )
-from cleanyourphone_app.domain.support import SKILL_URL, decide_support
+from cleanyourphone_app.domain.support import (
+    SKILL_URL,
+    SupportedDecision,
+    decide_support,
+)
 
 
 def probe(**overrides) -> ProbeData:
@@ -200,7 +204,9 @@ def test_connected_rejects_a_missing_or_invalid_probe(invalid_probe):
 
 
 def test_blocked_stores_the_reason_and_link():
-    decision = decide_support(probe(auto_apply_profiles=()))
+    decision = SupportedDecision(
+        allowed=False, reason="no_device_profile", link=SKILL_URL
+    )
 
     s = SessionController()
     s.start()
@@ -223,7 +229,7 @@ def test_blocked_rejects_an_allowed_decision():
 
 
 def test_reset_after_a_block_returns_to_welcome_and_clears_everything():
-    decision = decide_support(probe(auto_apply_profiles=()))
+    decision = decide_support(probe(is_tv=True))
 
     s = SessionController()
     s.start()
@@ -523,3 +529,84 @@ def test_attach_rejects_an_empty_serial():
 
     assert s.serial is None
     assert s.state is SessionState.WELCOME
+
+
+def ads_session() -> SessionController:
+    s = SessionController()
+    s.start()
+    s.attach("usb-1", Transport.USB)
+    s.connected("usb-1", Transport.USB, probe(auto_apply_profiles=()), path="ads")
+    s.checked()
+    s.backup_done(Path("C:/backup/ads"))
+    return s
+
+
+def test_ads_path_needs_no_profile_but_a_backup_and_changes():
+    s = ads_session()
+    assert s.path == "ads"
+    assert s.profile_id is None
+    assert s.can_apply() is False
+
+    s.set_ads_selection(
+        [("com.ads.a", "disable"), ("com.ads.b", "silence")],
+        manual=[("com.ads.c", "Promo app")],
+    )
+
+    assert s.ads_actions == (("com.ads.a", "disable"), ("com.ads.b", "silence"))
+    assert s.selected_packages == ("com.ads.a", "com.ads.b")
+    assert s.manual_steps == (("com.ads.c", "Promo app"),)
+    assert s.can_apply() is True
+
+
+def test_ads_path_without_a_backup_cannot_apply():
+    s = SessionController()
+    s.start()
+    s.attach("usb-1", Transport.USB)
+    s.connected("usb-1", Transport.USB, probe(), path="ads")
+    s.checked()
+    s.set_ads_selection([("com.ads.a", "disable")])
+    assert s.can_apply() is False
+
+
+def test_ads_path_refuses_an_unknown_action():
+    s = ads_session()
+    with pytest.raises(ValueError):
+        s.set_ads_selection([("com.ads.a", "uninstall")])
+    assert s.ads_actions == ()
+    assert s.can_apply() is False
+
+
+def test_ads_path_refuses_a_manual_step_that_is_also_applied():
+    s = ads_session()
+    with pytest.raises(ValueError):
+        s.set_ads_selection(
+            [("com.ads.a", "silence")], manual=[("com.ads.a", "Promo")]
+        )
+
+
+def test_ads_path_never_keeps_a_profile_and_rejects_profile_selection():
+    s = SessionController()
+    s.start()
+    s.attach("usb-1", Transport.USB)
+    s.connected("usb-1", Transport.USB, probe(), "pixel-8", path="ads")
+    assert s.profile_id is None
+    s.checked()
+    with pytest.raises(InvalidTransition):
+        s.set_selection(["com.ads.a"])
+
+
+def test_profile_path_refuses_ads_changes():
+    s = SessionController()
+    s.start()
+    s.attach("usb-1", Transport.USB)
+    s.connected("usb-1", Transport.USB, probe(), "pixel-8")
+    s.checked()
+    with pytest.raises(InvalidTransition):
+        s.set_ads_selection([("com.ads.a", "disable")])
+
+
+def test_connected_rejects_an_unknown_path():
+    s = SessionController()
+    s.start()
+    with pytest.raises(ValueError):
+        s.connected("usb-1", Transport.USB, probe(), path="everything")

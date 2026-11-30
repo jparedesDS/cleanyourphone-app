@@ -11,6 +11,11 @@ batch and another one after the last batch and the optional DNS step, then
 compares them; a benchmark failure is reported on its own and never changes the
 package outcome. Undo always previews with ``restore --dry-run`` first and never
 retries a failed restore on its own.
+
+The ads path ("only ads and spam") has its own entry point, :meth:`run_ads`.
+It takes ``(package, action)`` pairs, sends ``disable`` rows to ``disable`` and
+``silence`` rows to ``silence`` in batches of at most five, verifies after each
+batch and stops on the first failure, re-reading the phone the same way.
 """
 
 from __future__ import annotations
@@ -33,6 +38,10 @@ class ApplyResult:
     completed: bool
     failed_batch: tuple[str, ...] | None = None
     remaining_disabled: tuple[str, ...] = ()
+    # Ads path only: packages the CLI silenced in earlier, verified batches,
+    # and the action of the batch that failed ("disable" or "silence").
+    remaining_silenced: tuple[str, ...] = ()
+    failed_action: str | None = None
     rollback_verified: bool = False
     verify: dict = field(default_factory=dict)
     fallback_backup: Path | None = None
@@ -54,6 +63,7 @@ class ApplyProgress:
     batch: tuple[str, ...]
     completed: tuple[str, ...]
     phase: str
+    action: str = "disable"
 
 
 @dataclass(frozen=True)
@@ -64,6 +74,11 @@ class ApplySummary:
     applied: tuple[str, ...]
     selected: tuple[str, ...]
     stopped: bool = False
+    # Ads path only: the applied packages that were silenced (not disabled),
+    # and the (package, name) steps the person did on the phone themselves.
+    path: str = "profile"
+    silenced: tuple[str, ...] = ()
+    manual: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,6 +107,48 @@ def _selection(selected: Iterable[str]) -> tuple[str, ...]:
     if not packages:
         raise ValueError("selection must contain at least one package")
     return tuple(packages)
+
+
+ADS_ACTIONS: tuple[str, ...] = ("disable", "silence")
+
+
+def _ads_changes(changes: Iterable[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    """Validate ``(package, action)`` pairs; an unknown action never passes."""
+    if isinstance(changes, (str, bytes)):
+        raise TypeError("changes must be a collection of (package, action)")
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for item in changes:
+        package, action = item
+        if not isinstance(package, str) or not package.strip():
+            raise ValueError("package ids must be non-empty strings")
+        if action not in ADS_ACTIONS:
+            raise ValueError(f"unknown ads action {action!r}")
+        if package in seen:
+            continue
+        seen.add(package)
+        pairs.append((package, action))
+    if not pairs:
+        raise ValueError("changes must contain at least one package")
+    return tuple(pairs)
+
+
+def ads_batches(
+    changes: Iterable[tuple[str, str]], size: int = 5
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Split ads changes into ``(action, batch)``: disables first, then silences.
+
+    Each batch holds at most ``size`` packages and only one action, so every
+    CLI call is either ``disable`` or ``silence``.
+    """
+    pairs = _ads_changes(changes)
+    batches: list[tuple[str, tuple[str, ...]]] = []
+    for action in ADS_ACTIONS:
+        packages = [package for package, kind in pairs if kind == action]
+        batches.extend(
+            (action, tuple(batch)) for batch in split_batches(packages, size)
+        )
+    return batches
 
 
 def _ads_provider(provider: str | None) -> str | None:
@@ -291,6 +348,125 @@ class ApplyController:
             bench_after=bench_after,
             bench_rows=bench_rows,
             bench_error=bench_error,
+        )
+
+    def run_ads(
+        self,
+        changes: Iterable[tuple[str, str]],
+        on_progress: Callable[[ApplyProgress], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> ApplyResult:
+        """Apply the ads path: ``disable`` and ``silence`` batches, verified.
+
+        There is no profile to re-plan against; the CLI's own guards (the
+        protected list, roles, the alarm-app check) refuse anything unsafe and
+        a refusal is a failed batch. The run stops on the first failed batch
+        and reports what the phone still has changed.
+        """
+        pairs = _ads_changes(changes)
+        batches = ads_batches(pairs, self._batch_size)
+        disable_packages = tuple(p for p, action in pairs if action == "disable")
+        total = len(batches)
+        applied: list[str] = []
+        silenced: list[str] = []
+        last_verify: dict = {}
+
+        for index, (action, batch) in enumerate(batches, start=1):
+            if should_stop is not None and should_stop():
+                self._emit(
+                    on_progress,
+                    ApplyProgress(
+                        index, total, batch, tuple(applied), "stopped", action
+                    ),
+                )
+                return ApplyResult(
+                    completed=False,
+                    failed_batch=None,
+                    remaining_disabled=self._remaining(disable_packages),
+                    remaining_silenced=tuple(silenced),
+                    rollback_verified=False,
+                    verify=last_verify or self._safe_verify(),
+                )
+
+            self._emit(
+                on_progress,
+                ApplyProgress(index, total, batch, tuple(applied), "started", action),
+            )
+            send = self._cli.disable if action == "disable" else self._cli.silence
+            try:
+                result = send(batch)
+            except Exception as error:  # noqa: BLE001 - inspect the phone first
+                logging.getLogger(LOGGER_NAME).warning(
+                    "ads %s failed: %s", action, type(error).__name__
+                )
+                return self._ads_failure(disable_packages, batch, action, silenced)
+            if not _result_ok(result):
+                return self._ads_failure(disable_packages, batch, action, silenced)
+
+            try:
+                verify = self._verify()
+            except Exception as error:  # noqa: BLE001 - unverified is not success
+                logging.getLogger(LOGGER_NAME).warning(
+                    "ads verify failed: %s", type(error).__name__
+                )
+                return self._ads_failure(disable_packages, batch, action, silenced)
+            if not _checks_pass(verify):
+                return self._ads_failure(
+                    disable_packages, batch, action, silenced, verify=verify
+                )
+
+            applied.extend(batch)
+            if action == "silence":
+                silenced.extend(batch)
+            last_verify = verify
+            self._emit(
+                on_progress,
+                ApplyProgress(index, total, batch, tuple(applied), "done", action),
+            )
+
+        return ApplyResult(
+            completed=True,
+            failed_batch=None,
+            remaining_disabled=(),
+            remaining_silenced=(),
+            rollback_verified=False,
+            verify=last_verify or self._safe_verify(),
+        )
+
+    def _ads_failure(
+        self,
+        disable_packages: tuple[str, ...],
+        batch: Sequence[str],
+        action: str,
+        silenced: Sequence[str],
+        *,
+        verify: dict | None = None,
+    ) -> ApplyResult:
+        disabled = self._read_disabled()
+        remaining = (
+            tuple(sorted(set(disable_packages) & disabled))
+            if disabled is not None
+            else ()
+        )
+        checked = verify if verify is not None else self._safe_verify()
+        # Only a failed disable batch can be confirmed clean: there is no CLI
+        # read of the notification permission, so a silence batch stays unknown.
+        rollback_verified = (
+            verify is None
+            and action == "disable"
+            and disabled is not None
+            and not remaining
+            and not silenced
+            and _checks_pass(checked)
+        )
+        return ApplyResult(
+            completed=False,
+            failed_batch=tuple(batch),
+            remaining_disabled=remaining,
+            remaining_silenced=tuple(silenced),
+            rollback_verified=rollback_verified,
+            verify=checked,
+            failed_action=action,
         )
 
     # ------------------------------------------------------------------- undo
@@ -515,4 +691,5 @@ __all__ = [
     "ApplyResult",
     "ApplySummary",
     "UndoResult",
+    "ads_batches",
 ]
