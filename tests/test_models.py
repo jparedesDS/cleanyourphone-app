@@ -548,7 +548,7 @@ def test_bisect_state_keeps_pending_answer():
         {"remaining": -1},
         {"steps_left": "3"},
         {"culprit": {"kind": "disabled"}},
-        {"testing": [{"kind": "hidden", "package": "a.b"}]},
+        {"testing": [{"kind": "disabled"}]},
         {"pending": 3},
     ],
 )
@@ -635,3 +635,17 @@ def test_import_row_unknown_kind_is_unsupported():
 def test_reboot_unknown_status_maps_to_unknown():
     result = RebootResult.from_dict({"status": "rebooting", "message": "m", "next": "n"})
     assert (result.status, result.message, result.next) == ("unknown", "m", "n")
+
+
+def test_bisect_unknown_change_kind_is_a_placeholder_not_a_parse_error():
+    state = BisectState.from_dict(
+        {"state": "testing",
+         "testing": [{"kind": "frozen", "package": "a.b"},
+                     {"kind": "disabled", "package": "c.d"}],
+         "remaining": 2, "steps_left": 2,
+         "culprit": {"kind": "frozen", "package": "a.b", "name": ""},
+         "pending": None, "together": [{"kind": 7, "package": "e.f"}]}
+    )
+    assert [item.kind for item in state.testing] == ["unknown", "disabled"]
+    assert state.culprit.kind == "unknown"
+    assert state.together[0].kind == "unknown"

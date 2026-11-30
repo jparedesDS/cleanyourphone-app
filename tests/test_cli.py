@@ -1298,3 +1298,19 @@ def test_report_json_unidentified_phone_has_unknown_sections(base_env):
     payload = '{"identified": false, "packages": {}, "silenced": {}}'
     journal = make_client(base_env, FAKE_CLI_REPORT_JSON=payload).report_json()
     assert journal.identified is False
+
+
+def test_bisect_steps_get_five_minutes(monkeypatch):
+    seen: list[int] = []
+    client = CliClient(("cleanyourphone",))
+
+    def run(args, timeout=120):
+        seen.append(timeout)
+        return CliResult(tuple(args), 0, json.dumps(
+            {"state": "idle", "testing": [], "remaining": 0, "steps_left": 0,
+             "culprit": None, "pending": None, "together": []}), "")
+
+    monkeypatch.setattr(client, "run", run)
+    client.bisect("still-broken")
+    client.bisect("status")
+    assert seen == [300, 300]

@@ -459,3 +459,91 @@ def test_error_without_a_search_offers_retry_first_and_a_way_back(qtbot):
     assert visible(page.back_button)
     ways = page.ways_layout
     assert ways.indexOf(page.retry_button) < ways.indexOf(page.restore_button)
+
+
+# ---------------------------------------------------------------------------
+# Final review fix wave
+# ---------------------------------------------------------------------------
+
+
+def test_retry_after_a_lost_answer_reads_the_status_instead_of_resending(qtbot):
+    # The answer may have reached the CLI (a timeout, a crash): resending it
+    # could answer a question the person never saw. Retry reads the status.
+    cli = FakeBisectCli(
+        {
+            "status": [
+                in_test("com.a", "com.b", steps_left=2),
+                in_test("com.b", steps_left=1),
+            ],
+            "still-broken": [CliError("timed out")],
+        }
+    )
+    page = open_page(qtbot, cli)
+    page.still_broken_button.click()
+    settle(qtbot, page)
+    assert page.screen == "error"
+
+    page.retry_button.click()
+    settle(qtbot, page)
+    assert cli.calls == ["status", "still-broken", "status"]
+    assert page.screen == "step"
+    assert page.list_label.accessibleName() == "• com.b: está activada otra vez"
+
+
+def test_retry_after_a_lost_answer_resumes_a_pending_step(qtbot):
+    cli = FakeBisectCli(
+        {
+            "status": [
+                in_test("com.a", steps_left=2),
+                in_test("com.a", steps_left=2, pending="fixed"),
+            ],
+            "fixed": [CliError("crashed"), in_test("com.c", steps_left=1)],
+        }
+    )
+    page = open_page(qtbot, cli)
+    page.fixed_button.click()
+    settle(qtbot, page)
+    page.retry_button.click()
+    settle(qtbot, page)
+    assert cli.calls == ["status", "fixed", "status"]
+    assert page.screen == "resume"
+
+
+def test_unknown_change_kind_is_listed_without_an_action(qtbot):
+    unknown = BisectState.from_dict(
+        {"state": "testing", "testing": [{"kind": "frozen", "package": "com.x"}],
+         "remaining": 1, "steps_left": 1, "culprit": None, "pending": None,
+         "together": []}
+    )
+    cli = FakeBisectCli({"status": [unknown]})
+    page = open_page(qtbot, cli)
+    assert page.screen == "step"
+    assert page.list_label.accessibleName() == (
+        "• com.x: un cambio que esta versión de la app no reconoce"
+    )
+
+
+def test_together_says_what_to_do(qtbot):
+    cli = FakeBisectCli(
+        {
+            "status": [in_test("com.a", "com.b", steps_left=1)],
+            "still-broken": [
+                state("not_caused", together=[
+                    {"kind": "disabled", "package": "com.a"},
+                    {"kind": "silenced", "package": "com.b"},
+                ])
+            ],
+        }
+    )
+    page = open_page(qtbot, cli)
+    page.still_broken_button.click()
+    settle(qtbot, page)
+    # Every change is back in place, so the problem may come back: the screen
+    # says how to act and offers "Deshacer todo" right there.
+    assert page.count_label.text() == (
+        "Todos los cambios volvieron a su lugar, así que el fallo puede volver. "
+        "Puede que estas apps funcionen juntas: si las necesitas, usa "
+        "Deshacer todo para volver a activarlo todo, o deja los cambios como están."
+    )
+    assert visible(page.restore_button) and visible(page.done_button)
+    assert page.restore_button.property("primary") is not True

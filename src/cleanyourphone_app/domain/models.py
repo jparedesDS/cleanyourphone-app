@@ -505,6 +505,14 @@ class AdsData:
 
 
 _CHANGE_KINDS = ("disabled", "silenced")
+# A change kind a newer CLI may report that this app does not know. The item
+# is still shown, as a change the app cannot describe or act on.
+UNKNOWN_CHANGE_KIND = "unknown"
+
+
+def _change_kind(payload: Mapping[str, Any]) -> str:
+    value = payload.get("kind")
+    return value if value in _CHANGE_KINDS else UNKNOWN_CHANGE_KIND
 
 
 @dataclass(frozen=True)
@@ -516,7 +524,7 @@ class BisectItem:
     def from_dict(cls, payload: Mapping[str, Any], label: str) -> BisectItem:
         payload = _mapping(payload, label)
         return cls(
-            kind=_choice(payload, "kind", f"{label} kind", _CHANGE_KINDS),
+            kind=_change_kind(payload),
             package=_text(payload, "package", f"{label} package", required=True),
         )
 
@@ -531,7 +539,7 @@ class BisectCulprit:
     def from_dict(cls, payload: Mapping[str, Any]) -> BisectCulprit:
         payload = _mapping(payload, "bisect culprit")
         return cls(
-            kind=_choice(payload, "kind", "bisect culprit kind", _CHANGE_KINDS),
+            kind=_change_kind(payload),
             package=_text(payload, "package", "bisect culprit package", required=True),
             name=_text(payload, "name", "bisect culprit name"),
         )

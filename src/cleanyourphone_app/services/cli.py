@@ -48,6 +48,9 @@ _END = object()
 _CONNECT_EXIT_CODES = (0, 2, 130)
 
 
+BISECT_TIMEOUT = 300
+
+
 @dataclass(frozen=True)
 class CliResult:
     """The completed process result of one sidecar invocation."""
@@ -830,7 +833,9 @@ class CliClient:
                 raise ValueError("last_session only applies to 'start'")
             args.append("--last-session")
         argv = tuple(args)
-        result = self.run(argv)
+        # A step re-enables and re-applies up to half the changes and verifies
+        # the phone: give it five minutes, not the two-minute default.
+        result = self.run(argv, timeout=BISECT_TIMEOUT)
         if result.returncode == 2:
             # A refused step (verify failed, a different answer is pending,
             # nothing to check): the wizard shows this message and a way out.

@@ -16,6 +16,10 @@ Rules this page keeps:
   in this order: try the same step again, abandon the search (only when a
   search is known), or undo every change (``restore``). The page never leaves
   the person without a way out.
+- Any other failure (a timeout, a crash) may have reached the phone: "Retry"
+  then reads ``bisect status`` again instead of re-sending the answer, so it
+  never answers a question the person has not seen.
+- A change kind this app does not know is listed as such and never acted on.
 - Every step that changes the phone holds the window's phone-write lock; while
   another page writes, the answers wait with a short note.
 - Apps are named (``Name (package)``) from what the app learnt this session,
@@ -89,6 +93,8 @@ class BisectPage(Page):
         self._error_detail = ""
         self._error_key = "bisect.error_generic"
         self._restore_failed = False
+        # Retry re-sends the last step only after a refusal (nothing changed).
+        self._resend_on_retry = False
         self.screen = "loading"
         self.state: BisectState | None = None
         self._first_test = False
@@ -298,9 +304,10 @@ class BisectPage(Page):
         if self._restore_failed:
             self._restore()
             return
-        if self._last_step is not None:
+        if self._last_step is not None and self._resend_on_retry:
             self._send(self._last_step)
         else:
+            # The last answer may have reached the CLI: ask where it stands.
             self.load()
 
     def _confirm_restore(self, checked: bool = False) -> None:
@@ -390,6 +397,7 @@ class BisectPage(Page):
             return
         if isinstance(error, CliRefused):
             self._show_error("bisect.error_refused", error.detail)
+            self._resend_on_retry = True
         else:
             self._show_error("bisect.error_generic", "")
 
@@ -401,12 +409,16 @@ class BisectPage(Page):
     def _show_error(self, key: str, detail: str) -> None:
         self._error_key = key
         self._error_detail = detail
+        self._resend_on_retry = False
         self.screen = "error"
 
     # ---------------------------------------------------------------- render
 
     def _item_line(self, item: BisectItem) -> str:
-        key = "bisect.item_silenced" if item.kind == "silenced" else "bisect.item_disabled"
+        key = {
+            "silenced": "bisect.item_silenced",
+            "disabled": "bisect.item_disabled",
+        }.get(item.kind, "bisect.item_unknown")
         name = self.context.package_names.label_html(item.package)
         return "• " + self.tr(key, name=name)
 
@@ -531,7 +543,11 @@ class BisectPage(Page):
             self.abort_button: (
                 screen in ("step", "resume") or (screen == "error" and known)
             ) and not self._restore_failed,
-            self.restore_button: screen == "error" and not self._restore_failed,
+            self.restore_button: (
+                screen == "error"
+                or (screen == "not_caused" and state is not None and bool(state.together))
+            )
+            and not self._restore_failed,
             self.back_button: screen in ("intro", "loading")
             or (screen == "error" and not known),
             self.done_button: screen in ("found", "not_caused", "aborted", "restored"),
@@ -556,6 +572,7 @@ class BisectPage(Page):
         self._busy = False
         self._mode = ""
         self._last_step = None
+        self._resend_on_retry = False
         self._restore_failed = False
         self._error_detail = ""
         self.state = None
