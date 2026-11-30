@@ -15,7 +15,7 @@ CLI = os.environ.get("CLEANYOURPHONE_CLI")
 )
 def test_frozen_sidecar_reports_the_pinned_version():
     client = CliClient([CLI])
-    assert client.version() == "CleanYourPhone 0.3.4"
+    assert client.version() == "CleanYourPhone 0.6.0"
 
 
 def _sidecar_has_connect() -> bool:
