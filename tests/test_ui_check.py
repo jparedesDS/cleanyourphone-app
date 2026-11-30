@@ -273,12 +273,42 @@ def test_old_sidecar_keeps_the_profile_path_without_the_ads_choice(
 
     run_check(qtbot, page)
 
+    # 0.3.0 behaviour: one device profile advances by itself.
     assert page.ads_card.isHidden() is True
-    assert page.or_profile_label.isHidden() is False
-    assert page.profile_combo.currentData() == "pixel-8"
-    page.continue_button.click()
+    assert page.or_profile_label.isHidden() is True
     assert context.session.path == "profile"
     assert page.next_page == "backup"
+
+
+def test_old_sidecar_documented_profile_never_auto_advances(qtbot, fake_cli):
+    context = old_sidecar_context("CleanYourPhone 0.3.4")
+    fake_cli.probe_result = probe(auto_apply_profiles=(), documented_profiles=("doc-1",))
+    page = CheckPage(context, fake_cli)
+    qtbot.addWidget(page)
+
+    run_check(qtbot, page)
+
+    assert page.next_page is None
+    assert page.or_profile_label.isHidden() is True
+    assert page.continue_button.property("primary") is True
+
+
+def test_old_sidecar_does_not_fetch_hints(qtbot, fake_cli):
+    calls = []
+    original = fake_cli.connect
+
+    def spy(*args, **kwargs):
+        calls.append(args)
+        return original(*args, **kwargs)
+
+    fake_cli.connect = spy
+    context = old_sidecar_context("CleanYourPhone 0.3.4")
+    page = CheckPage(context, fake_cli)
+    qtbot.addWidget(page)
+
+    run_check(qtbot, page)
+
+    assert calls == []
 
 
 def test_new_sidecar_version_is_read_once_and_offers_the_ads_path(qtbot, fake_cli):

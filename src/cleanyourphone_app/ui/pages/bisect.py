@@ -466,11 +466,12 @@ class BisectPage(Page):
             culprit = state.culprit
             name = self._culprit_label()
             title = self.tr("bisect.found_title")
-            key = (
-                "bisect.found_body_silenced"
-                if culprit is not None and culprit.kind == "silenced"
-                else "bisect.found_body"
-            )
+            if culprit is not None and culprit.kind == "silenced":
+                key = "bisect.found_body_silenced"
+            elif culprit is not None and culprit.kind != "disabled":
+                key = "bisect.found_body_unknown"
+            else:
+                key = "bisect.found_body"
             body = self.tr(key, name=name)
         elif screen == "not_caused" and state is not None:
             if state.together:

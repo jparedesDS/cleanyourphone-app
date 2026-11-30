@@ -10,7 +10,8 @@ half-recorded session.
 
 Every allowed phone is offered the ads path ("only ads and spam") as the
 recommended, primary choice, when the sidecar is CLI 0.5.0 or newer (with an
-older one the page behaves as before wave A: profile phones only). A phone with a device or documented profile also
+older one the page behaves exactly as in app 0.3.0: a single device profile
+advances by itself, documented ones ask). A phone with a device or documented profile also
 sees the profile review as a second choice; nothing auto-advances, so the
 person always picks the path.
 """
@@ -268,7 +269,6 @@ class CheckPage(Page):
 
         if not self._call.start(call):
             self._set_busy(False)
-        self._fetch_hints()
 
     def _fetch_hints(self) -> None:
         """Best effort: ask the CLI for the brand hints when Connect had none.
@@ -278,6 +278,9 @@ class CheckPage(Page):
         at once for a phone that is already online, with its ``hints``. Any
         failure leaves the hints empty and never blocks the page.
         """
+        # An older sidecar behaves exactly like app 0.3.0: no hints call.
+        if not self.context.wave_a:
+            return
         if self.context.session.hints_known or self._hints_call.active:
             return
         cli = self._cli
@@ -365,6 +368,9 @@ class CheckPage(Page):
         self.context.last_probe = result
         self._show_probe_details(result)
         self._render_hints()
+        # The version is known now (read by the probe worker): only then may
+        # the hints call start.
+        self._fetch_hints()
         # An older sidecar has no ads path: no ads choice, and a phone without
         # a profile gets the old stop screen with the skill link.
         wave_a = self.context.wave_a
@@ -386,12 +392,17 @@ class CheckPage(Page):
         if decision.verification == "documented":
             self._show_profile_choice(profile_ids, documented=True)
             return
+        if not wave_a and len(profile_ids) == 1:
+            # Pre-wave-A (0.3.0): a single device profile advances by itself.
+            self._advance(result, profile_ids[0])
+            return
         self._show_profile_choice(profile_ids)
 
     def _probe_failed(self, error: object) -> None:
         logging.getLogger(LOGGER_NAME).warning(
             "device probe failed: %s", type(error).__name__
         )
+        self._fetch_hints()
         self._show_error("check.failed")
 
     def _probe_finished(self) -> None:
@@ -487,7 +498,12 @@ class CheckPage(Page):
         self.profile_combo.setCurrentIndex(1 if len(profile_ids) == 1 else 0)
         self.profile_combo.blockSignals(False)
 
-        self.or_profile_label.show()
+        wave_a = self.context.wave_a
+        self.or_profile_label.setVisible(wave_a)
+        self.continue_button.setProperty("primary", not wave_a)
+        style = self.continue_button.style()
+        style.unpolish(self.continue_button)
+        style.polish(self.continue_button)
         self.profile_label.show()
         self.profile_combo.show()
         self.continue_button.show()

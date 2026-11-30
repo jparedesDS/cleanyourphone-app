@@ -376,6 +376,7 @@
   "bisect.found_title": "Lo encontramos",
   "bisect.found_body": "El fallo venía de desactivar {name}. Esta app se queda activada. Los demás cambios siguen como estaban.",
   "bisect.found_body_silenced": "El fallo venía de silenciar {name}. Sus notificaciones se quedan activas. Los demás cambios siguen como estaban.",
+  "bisect.found_body_unknown": "El problema venía de este cambio: {name}. Se queda como está ahora.",
   "bisect.together_title": "No fue una sola app",
   "bisect.together_body": "Funcionó al reactivar estas apps juntas, no una sola:",
   "bisect.together_next": "Todos los cambios volvieron a su lugar, así que el fallo puede volver. Puede que estas apps funcionen juntas: si las necesitas, usa Deshacer todo para volver a activarlo todo, o deja los cambios como están.",

@@ -134,6 +134,22 @@ def test_search_start_still_broken_fixed_finds_the_app(qtbot):
     assert cli.calls == ["status", "start", "still-broken", "fixed"]
 
 
+def test_unknown_culprit_kind_uses_neutral_copy(qtbot):
+    found = state(
+        "found", culprit={"kind": "mystery", "package": "com.b", "name": "Galería"}
+    )
+    cli = FakeBisectCli({"status": [in_test("com.b", steps_left=1)], "fixed": [found]})
+    page = open_page(qtbot, cli)
+    page.fixed_button.click()
+    settle(qtbot, page)
+
+    assert page.screen == "found"
+    body = page.body_label.text()
+    assert "El problema venía de este cambio: Galería (com.b)." in body
+    assert "Se queda como está ahora." in body
+    assert "desactivar" not in body
+
+
 def test_one_test_left_is_singular(qtbot):
     cli = FakeBisectCli({"status": [IDLE], "start": [in_test("com.a", steps_left=1)]})
     page = open_page(qtbot, cli)

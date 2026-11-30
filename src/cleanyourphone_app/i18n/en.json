@@ -376,6 +376,7 @@
   "bisect.found_title": "Found it",
   "bisect.found_body": "The problem came from turning off {name}. This app stays on. Every other change stays as it was.",
   "bisect.found_body_silenced": "The problem came from silencing {name}. Its notifications stay on. Every other change stays as it was.",
+  "bisect.found_body_unknown": "The problem came from this change: {name}. It stays as it is now.",
   "bisect.together_title": "It was not a single app",
   "bisect.together_body": "It worked when these apps were turned back on together, not one alone:",
   "bisect.together_next": "Every change is back in place, so the problem may come back. These apps may work together: if you need them, use Undo everything to turn everything back on, or leave the changes as they are.",
