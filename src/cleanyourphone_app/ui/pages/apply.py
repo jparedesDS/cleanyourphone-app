@@ -115,6 +115,8 @@ class ApplyPage(Page):
         self._reconnected = False
         self._reconnecting = False
         self._restart_final = False
+        # The CLI's `unlocked` from the latest same-phone probe (None: unknown).
+        self._probe_unlocked: bool | None = None
         # (serial, transport) Connect found; checked before it is adopted.
         self._pending_address: tuple[str, object] | None = None
 
@@ -700,6 +702,7 @@ class ApplyPage(Page):
                 self._set_status("apply.reconnect_failed")
                 return
         self._reconnected = True
+        self._probe_unlocked = result.unlocked
         if self._can_resume:
             self._resume_round()
             return
@@ -720,7 +723,8 @@ class ApplyPage(Page):
         self._set_busy(True)
         # Reading the phone back cannot be stopped half way.
         self.stop_button.hide()
-        if not self._call.start(common_round.resume):
+        unlocked = self._probe_unlocked
+        if not self._call.start(lambda: common_round.resume(unlocked)):
             self._set_busy(False)
             # Could not start: keep the stop, with Undo for the same phone.
             self._round = None

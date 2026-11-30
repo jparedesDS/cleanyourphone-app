@@ -126,6 +126,8 @@ class ProbeData:
     reference_profiles: tuple[str, ...] = ()
     # Hash of the phone's identity from newer CLIs; empty when not reported.
     device_key: str = ""
+    # Owner storage open since the last restart; None when the CLI cannot say.
+    unlocked: bool | None = None
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> ProbeData:
@@ -154,6 +156,7 @@ class ProbeData:
                 payload.get("reference_profiles"), "probe.reference_profiles"
             ),
             device_key=_device_key(payload.get("device_key")),
+            unlocked=_optional_bool(payload, "unlocked", "probe.unlocked"),
         )
 
 

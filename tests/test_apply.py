@@ -19,6 +19,7 @@ from cleanyourphone_app.domain.apply import (
 from cleanyourphone_app.domain.models import (
     PlanData,
     PlanRow,
+    ProbeData,
     RebootResult,
     RecheckData,
     ReportJournal,
@@ -1470,3 +1471,31 @@ def test_phone_unlocked_rule():
     assert phone_unlocked({"checks": [{"check": "Emergency role", "status": "WARN"}]}) is True
     assert phone_unlocked({"checks": [{"check": "Home", "status": "FAIL"}]}) is False
     assert phone_unlocked({}) is False
+
+
+def test_locked_resume_follows_the_cli_unlocked_signal():
+    cli = LockedCli(status="locked")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+
+    cli.locked = False  # verify would pass; the signal wins
+    assert round_.resume(unlocked=False).restart_status == "locked"
+    assert round_.can_resume is True
+
+    cli.locked = True  # verify would warn; the signal wins
+    result = round_.resume(unlocked=True)
+    assert result.awaiting_restart_check is True
+    assert result.restart_status == "ok"
+
+
+def test_probe_unlocked_is_optional():
+    base = {
+        "brand": "b", "model": "m", "device": "d", "android": "11", "sdk": 30,
+        "build": "x", "fingerprint": "f", "is_tv": False, "battery": {},
+    }
+    assert ProbeData.from_dict(base).unlocked is None
+    assert ProbeData.from_dict({**base, "unlocked": None}).unlocked is None
+    assert ProbeData.from_dict({**base, "unlocked": True}).unlocked is True
+    assert ProbeData.from_dict({**base, "unlocked": False}).unlocked is False
+    with pytest.raises(ValueError):
+        ProbeData.from_dict({**base, "unlocked": "yes"})

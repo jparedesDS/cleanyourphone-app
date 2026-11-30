@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -91,6 +92,8 @@ class FakeCommonCli:
         self.serial: str | None = None
         # A restarted phone that is not unlocked yet: its SMS app cannot be read.
         self.phone_locked = False
+        # What the probe's unlocked field says; None: older CLI, fall back to verify.
+        self.report_unlocked: bool | None = None
         self._lock = threading.Lock()
 
     def set_serial(self, serial: str | None) -> None:
@@ -104,7 +107,9 @@ class FakeCommonCli:
             self.probe_calls += 1
         if self.serial in self.dead_serials:
             raise CliError("device not found")
-        return self.probe_result
+        if self.report_unlocked is None:
+            return self.probe_result
+        return replace(self.probe_result, unlocked=self.report_unlocked)
 
     def connect(self, method, on_event, cancel, timeout=135) -> int:
         return 0
@@ -877,3 +882,27 @@ def test_locked_with_another_phone_never_continues(qtbot):
     assert "sigue sin ser el móvil" in page.status_label.text()
     assert cli.reboot_calls == 1
     assert len(cli.disable_calls) == 1
+
+
+def test_locked_uses_the_cli_unlocked_signal_over_verify(qtbot):
+    cli = FakeCommonCli(status="locked")
+    cli.report_unlocked = False
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    page = window.apply_page
+
+    # verify would pass, but the CLI says the phone is still locked.
+    cli.phone_locked = False
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: cli.probe_calls == 1, timeout=5000)
+    qtbot.waitUntil(lambda: not page.busy and not page.reconnect_busy, timeout=5000)
+    assert window.current_page_name == "apply"
+    assert "sigue bloqueado" in page.error_label.text()
+    assert cli.reboot_calls == 1
+
+    # The CLI says unlocked, although verify still shows an SMS WARN.
+    cli.report_unlocked = True
+    cli.phone_locked = True
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    assert cli.reboot_calls == 1

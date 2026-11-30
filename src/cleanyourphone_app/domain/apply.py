@@ -936,21 +936,25 @@ class CommonRound:
         """A restart lost the connection (``wifi_dropped``/``timeout``)."""
         return self._lost_at is not None
 
-    def resume(self) -> ApplyResult:
+    def resume(self, unlocked: bool | None = None) -> ApplyResult:
         """The same phone is attached again after a restart that lost it.
 
         The caller has confirmed it is the round's phone. The restart counts
         as done: after the test restart the round waits for the restart check
         again (as on ``ok``); after the final restart the round is complete.
-        The phone is read back either way.
+        The phone is read back either way. After ``locked``, ``unlocked`` is
+        the CLI's own signal from the same-phone probe: only ``True`` goes on;
+        ``None`` (older CLI, old Android) falls back to a read-only verify.
         """
         lost = self._lost_at
         if lost is None:
             raise RuntimeError("no restart of this round lost the phone")
         if self._lost_status == "locked":
             # Read-only: the phone must answer unlocked before the round goes on.
-            verify = self._controller._safe_verify()
-            if not phone_unlocked(verify):
+            verify: dict = {}
+            if unlocked is None:
+                verify = self._controller._safe_verify()
+            if not (unlocked if unlocked is not None else phone_unlocked(verify)):
                 return replace(
                     self._result(
                         completed=False,
