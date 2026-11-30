@@ -46,7 +46,7 @@
 
 ## 상태
 
-`v0.2.3`은 Early MVP이며 Windows 10/11 x64 전용이고 **코드 서명이 없습니다**.
+`v0.5.0`은 Early MVP이며 Windows 10/11 x64 전용이고 **코드 서명이 없습니다**.
 **OnePlus 6T(Android 11)**에서 처음부터 끝까지 테스트했습니다: 연결, 확인, 백업, 검토, 패키지
 하나 비활성화, 검증, 완료, 되돌리기.
 
@@ -99,14 +99,14 @@
 
 ## 설치
 
-`CleanYourPhone-Setup-0.2.3.exe`를
+`CleanYourPhone-Setup-0.5.0.exe`를
 [releases/latest](https://github.com/jparedesDS/cleanyourphone-app/releases/latest)에서
 다운로드하거나 로컬에서 빌드하세요.
 
-공개된 `v0.2.3` 설치 프로그램의 SHA-256:
+공개된 `v0.5.0` 설치 프로그램의 SHA-256:
 
 ```text
-2830F4AC481465B719AD29AC4C8C11ECCC2789AE2F953297220EB27807C1BAB9
+F97BBA1493C9CFFD4E2FF3D76657C096F5EFD56B1F8D4253C79BE34B82C18AF9
 ```
 
 설치 프로그램은 사용자 단위로 설치하고 시작 메뉴 바로 가기를 만들며 관리자 권한이 필요 없습니다.
@@ -165,7 +165,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 출력물:
 
 - `dist/CleanYourPhone/CleanYourPhone.exe` (포터블 onedir 앱)
-- `dist/CleanYourPhone-Setup-0.2.3.exe` (설치 프로그램)
+- `dist/CleanYourPhone-Setup-0.5.0.exe` (설치 프로그램)
 
 `CLEANYOURPHONE_CLI`를 동결된 sidecar로 설정하고
 `python -m pytest tests/test_cli_contract.py`를 실행하면 실제 sidecar 계약 테스트가 포함됩니다.
@@ -179,7 +179,7 @@ python -m cleanyourphone_app --version
 ```
 
 앱 테스트 스위트는 연결 가드, 시리얼 고정, `documented` 프로필 확인, 배치당 하나 적용, 백업
-게이팅, 되돌리기, 피드백 페이로드, 피드백 동의, UI 문구를 다룹니다. 공개된 `0.2.3` 테스트 결과는
+게이팅, 되돌리기, 피드백 페이로드, 피드백 동의, UI 문구를 다룹니다. 공개된 `0.5.0` 테스트 결과는
 **533개 통과, 6개 건너뜀**입니다.
 
 ## 저장소 구조
@@ -194,7 +194,7 @@ python -m cleanyourphone_app --version
 | `scripts/build-app.ps1` | 앱을 빌드하고 스모크 테스트한 뒤 설치 프로그램을 컴파일합니다. |
 | `packaging/installer.iss` | 사용자별 Inno Setup 설치 프로그램. |
 | `docs/superpowers/` | 과거 설계 및 구현 계획. |
-| `tests/` | Pytest 스위트. `0.2.3`에서 533개 통과, 6개 건너뜀. |
+| `tests/` | Pytest 스위트. `0.5.0`에서 533개 통과, 6개 건너뜀. |
 
 ## 제한 사항
 

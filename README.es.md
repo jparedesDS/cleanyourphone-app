@@ -46,9 +46,9 @@ camino sencillo para los móviles que puede verificar.
 
 ## Estado
 
-`v0.2.3` es una Early MVP, solo para Windows 10/11 x64 y **sin firma de código**. Se probó de
-principio a fin en un **OnePlus 6T (Android 11)**: conectar, comprobar, backup, revisar, desactivar un
-paquete, verificar, terminar y deshacer.
+`v0.5.0` es una Early MVP, solo para Windows 10/11 x64 y **sin firma de código**. Se probó de
+principio a fin en un **OnePlus 6T (Android 11)** con la CLI 0.6.0 dentro: conectar por USB, comprobar,
+copia, limpiar apps comunes, reiniciar y desbloquear, comprobar llamadas/SMS/cámara/inicio, terminar y deshacer.
 
 La app se niega a adivinar por diseño. Solo continúa cuando puede emparejar:
 
@@ -127,14 +127,14 @@ los paquetes pueden cambiar según región, operadora o actualización.
 
 ## Instalar
 
-Descarga `CleanYourPhone-Setup-0.2.3.exe` desde
+Descarga `CleanYourPhone-Setup-0.5.0.exe` desde
 [releases/latest](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) o compílalo en
 local.
 
-SHA-256 del instalador publicado de `v0.2.3`:
+SHA-256 del instalador publicado de `v0.5.0`:
 
 ```text
-2830F4AC481465B719AD29AC4C8C11ECCC2789AE2F953297220EB27807C1BAB9
+F97BBA1493C9CFFD4E2FF3D76657C096F5EFD56B1F8D4253C79BE34B82C18AF9
 ```
 
 El instalador es por usuario, crea un acceso directo en el menú Inicio y no necesita permisos de
@@ -195,7 +195,7 @@ El script:
 Salidas:
 
 - `dist/CleanYourPhone/CleanYourPhone.exe` (app portable onedir)
-- `dist/CleanYourPhone-Setup-0.2.3.exe` (instalador)
+- `dist/CleanYourPhone-Setup-0.5.0.exe` (instalador)
 
 Define `CLEANYOURPHONE_CLI` con el sidecar congelado y ejecuta
 `python -m pytest tests/test_cli_contract.py` para incluir el test de contrato con el sidecar real.
@@ -211,7 +211,7 @@ python -m cleanyourphone_app --version
 La suite de la app cubre las protecciones de conexión, la fijación del serial, la confirmación del
 perfil documentado, la aplicación de uno por lote, el bloqueo sin backup, la vuelta atrás, los
 payloads de feedback, el consentimiento del feedback y los textos de la UI. El resultado publicado de
-la suite `0.2.3` es **533 superados, 6 omitidos**.
+la suite `0.5.0` es **533 superados, 6 omitidos**.
 
 ## Mapa del repositorio
 
@@ -225,7 +225,7 @@ la suite `0.2.3` es **533 superados, 6 omitidos**.
 | `scripts/build-app.ps1` | Compila la app, le hace un smoke test y compila el instalador. |
 | `packaging/installer.iss` | Instalador de Inno Setup por usuario. |
 | `docs/superpowers/` | Diseño histórico y plan de implementación. |
-| `tests/` | Suite de pytest; 533 superados, 6 omitidos en `0.2.3`. |
+| `tests/` | Suite de pytest; 533 superados, 6 omitidos en `0.5.0`. |
 
 ## Limitaciones
 

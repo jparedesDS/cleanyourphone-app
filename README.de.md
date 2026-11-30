@@ -46,7 +46,7 @@ Hauptprodukt; diese App ist der einfache Weg für die Smartphones, die sie verif
 
 ## Status
 
-`v0.2.3` ist eine frühe MVP-Version, nur für Windows 10/11 x64 und **nicht code-signiert**. Sie wurde
+`v0.5.0` ist eine frühe MVP-Version, nur für Windows 10/11 x64 und **nicht code-signiert**. Sie wurde
 Ende-zu-Ende auf einem **OnePlus 6T (Android 11)** getestet: verbinden, prüfen, Backup, Review, ein
 Paket deaktivieren, verifizieren, fertig und rückgängig.
 
@@ -100,14 +100,14 @@ Gerät; Pakete können je nach Region, Mobilfunkanbieter oder Update abweichen.
 
 ## Installieren
 
-Lade `CleanYourPhone-Setup-0.2.3.exe` von
+Lade `CleanYourPhone-Setup-0.5.0.exe` von
 [releases/latest](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) herunter oder baue
 die App lokal.
 
-SHA-256 des veröffentlichten Installers von `v0.2.3`:
+SHA-256 des veröffentlichten Installers von `v0.5.0`:
 
 ```text
-2830F4AC481465B719AD29AC4C8C11ECCC2789AE2F953297220EB27807C1BAB9
+F97BBA1493C9CFFD4E2FF3D76657C096F5EFD56B1F8D4253C79BE34B82C18AF9
 ```
 
 Der Installer arbeitet pro Benutzer, legt eine Verknüpfung im Startmenü an und benötigt keine
@@ -171,7 +171,7 @@ Das Skript:
 Ausgaben:
 
 - `dist/CleanYourPhone/CleanYourPhone.exe` (portable Onedir-App)
-- `dist/CleanYourPhone-Setup-0.2.3.exe` (Installer)
+- `dist/CleanYourPhone-Setup-0.5.0.exe` (Installer)
 
 Setze `CLEANYOURPHONE_CLI` auf das eingefrorene Sidecar und führe
 `python -m pytest tests/test_cli_contract.py` aus, um den Vertragstest mit dem echten Sidecar
@@ -188,7 +188,7 @@ python -m cleanyourphone_app --version
 Die App-Suite deckt die Verbindungs-Guards, das Pinning der Seriennummer, die Bestätigung von
 `documented`-Profilen, das Anwenden eines Pakets pro Batch, die Backup-Sperre, das
 Rückgängigmachen, Feedback-Payloads, die Feedback-Zustimmung und die UI-Texte ab. Das veröffentlichte
-Ergebnis der `0.2.3`-Suite ist **533 bestanden, 6 übersprungen**.
+Ergebnis der `0.5.0`-Suite ist **533 bestanden, 6 übersprungen**.
 
 ## Repository-Übersicht
 
@@ -202,7 +202,7 @@ Ergebnis der `0.2.3`-Suite ist **533 bestanden, 6 übersprungen**.
 | `scripts/build-app.ps1` | Baut die App, macht einen Smoke-Test und kompiliert den Installer. |
 | `packaging/installer.iss` | Inno-Setup-Installer pro Benutzer. |
 | `docs/superpowers/` | Historisches Design und Implementierungsplan. |
-| `tests/` | Pytest-Suite; 533 bestanden, 6 übersprungen bei `0.2.3`. |
+| `tests/` | Pytest-Suite; 533 bestanden, 6 übersprungen bei `0.5.0`. |
 
 ## Einschränkungen
 

@@ -40,7 +40,7 @@
 
 ## 状態
 
-`v0.2.3` は Early MVP で、Windows 10/11 x64 専用、**コード署名なし**です。**OnePlus 6T（Android 11）**で最初から最後までテストしました。接続、確認、バックアップ、レビュー、1 パッケージの無効化、検証、完了、元に戻す、まで。
+`v0.5.0` は Early MVP で、Windows 10/11 x64 専用、**コード署名なし**です。**OnePlus 6T（Android 11）**で最初から最後までテストしました。接続、確認、バックアップ、レビュー、1 パッケージの無効化、検証、完了、元に戻す、まで。
 
 アプリは意図的に推測を拒みます。次のように一致したときだけ先へ進みます:
 
@@ -76,12 +76,12 @@
 
 ## インストール
 
-[releases/latest](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) から `CleanYourPhone-Setup-0.2.3.exe` をダウンロードするか、ローカルでビルドします。
+[releases/latest](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) から `CleanYourPhone-Setup-0.5.0.exe` をダウンロードするか、ローカルでビルドします。
 
-公開されている `v0.2.3` インストーラーの SHA-256:
+公開されている `v0.5.0` インストーラーの SHA-256:
 
 ```text
-2830F4AC481465B719AD29AC4C8C11ECCC2789AE2F953297220EB27807C1BAB9
+F97BBA1493C9CFFD4E2FF3D76657C096F5EFD56B1F8D4253C79BE34B82C18AF9
 ```
 
 インストーラーはユーザー単位で、スタートメニューのショートカットを作成し、管理者権限を必要としません。`%LOCALAPPDATA%\Programs\CleanYourPhone` にインストールされます。
@@ -126,7 +126,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 出力:
 
 - `dist/CleanYourPhone/CleanYourPhone.exe`（ポータブル onedir アプリ）
-- `dist/CleanYourPhone-Setup-0.2.3.exe`（インストーラー）
+- `dist/CleanYourPhone-Setup-0.5.0.exe`（インストーラー）
 
 `CLEANYOURPHONE_CLI` にフリーズしたサイドカーを設定し、`python -m pytest tests/test_cli_contract.py` を実行すると、実際のサイドカーとのコントラクトテストが含まれます。
 
@@ -138,7 +138,7 @@ python -m pytest -q
 python -m cleanyourphone_app --version
 ```
 
-アプリのスイートは、接続ガード、シリアル固定、documented プロファイルの確認、1 バッチ 1 パッケージ適用、バックアップなしのブロック、元に戻す操作、フィードバックのペイロード、フィードバックの同意、UI 文言をカバーします。公開されている `0.2.3` のスイート結果は **533 件パス、6 件スキップ**です。
+アプリのスイートは、接続ガード、シリアル固定、documented プロファイルの確認、1 バッチ 1 パッケージ適用、バックアップなしのブロック、元に戻す操作、フィードバックのペイロード、フィードバックの同意、UI 文言をカバーします。公開されている `0.5.0` のスイート結果は **533 件パス、6 件スキップ**です。
 
 ## リポジトリ構成
 
@@ -152,7 +152,7 @@ python -m cleanyourphone_app --version
 | `scripts/build-app.ps1` | アプリをビルドし、スモークテストし、インストーラーをコンパイルする。 |
 | `packaging/installer.iss` | ユーザー単位の Inno Setup インストーラー。 |
 | `docs/superpowers/` | 過去の設計と実装計画。 |
-| `tests/` | pytest スイート。`0.2.3` では 533 件パス、6 件スキップ。 |
+| `tests/` | pytest スイート。`0.5.0` では 533 件パス、6 件スキップ。 |
 
 ## 制限事項
 

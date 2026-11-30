@@ -46,9 +46,9 @@ phones it can verify.
 
 ## Status
 
-`v0.2.3` is an Early MVP, Windows 10/11 x64 only, and **not code-signed**. It was tested end to end
-on a **OnePlus 6T (Android 11)**: connect, check, backup, review, disable one package, verify, done
-and undo.
+`v0.5.0` is an Early MVP, Windows 10/11 x64 only, and **not code-signed**. It was tested end to end
+on a **OnePlus 6T (Android 11)** with CLI 0.6.0 inside: connect over USB, check, backup, clean
+common apps, restart and unlock, the calls/SMS/camera/home check, done and undo.
 
 The app deliberately refuses to guess. It continues only when it can match:
 
@@ -123,14 +123,14 @@ can differ by region, carrier or update.
 
 ## Install
 
-Download `CleanYourPhone-Setup-0.2.3.exe` from
+Download `CleanYourPhone-Setup-0.5.0.exe` from
 [releases/latest](https://github.com/jparedesDS/cleanyourphone-app/releases/latest), or build it
 locally.
 
-SHA-256 of the published `v0.2.3` installer:
+SHA-256 of the published `v0.5.0` installer:
 
 ```text
-2830F4AC481465B719AD29AC4C8C11ECCC2789AE2F953297220EB27807C1BAB9
+F97BBA1493C9CFFD4E2FF3D76657C096F5EFD56B1F8D4253C79BE34B82C18AF9
 ```
 
 The installer is per-user, creates a Start Menu shortcut, and does not require administrator rights.
@@ -189,7 +189,7 @@ The script:
 Outputs:
 
 - `dist/CleanYourPhone/CleanYourPhone.exe` (portable onedir app)
-- `dist/CleanYourPhone-Setup-0.2.3.exe` (installer)
+- `dist/CleanYourPhone-Setup-0.5.0.exe` (installer)
 
 Set `CLEANYOURPHONE_CLI` to the frozen sidecar and run
 `python -m pytest tests/test_cli_contract.py` to include the real-sidecar contract test.
@@ -204,7 +204,7 @@ python -m cleanyourphone_app --version
 
 The app suite covers the connection guards, serial pinning, documented-profile acknowledgement,
 one-per-batch apply, backup gating, undo, feedback payloads, feedback consent and UI copy. The
-published `0.2.3` suite result is **533 passed, 6 skipped**.
+published `0.5.0` suite result is **1031 passed, 6 skipped**.
 
 ## Repository map
 
@@ -218,7 +218,7 @@ published `0.2.3` suite result is **533 passed, 6 skipped**.
 | `scripts/build-app.ps1` | Builds the app, smoke-tests it and compiles the installer. |
 | `packaging/installer.iss` | Per-user Inno Setup installer. |
 | `docs/superpowers/` | Historical design and implementation plan. |
-| `tests/` | Pytest suite; 533 passing, 6 skipped on `0.2.3`. |
+| `tests/` | Pytest suite; 1031 passing, 6 skipped on `0.5.0`. |
 
 ## Limitations
 

@@ -46,7 +46,7 @@ semplice per i telefoni che riesce a verificare.
 
 ## Stato
 
-`v0.2.3` è una Early MVP, solo per Windows 10/11 x64 e **non firmata**. È stata testata da capo a
+`v0.5.0` è una Early MVP, solo per Windows 10/11 x64 e **non firmata**. È stata testata da capo a
 fondo su un **OnePlus 6T (Android 11)**: connessione, controllo, backup, revisione, disattivazione di
 un pacchetto, verifica, completamento e annullamento.
 
@@ -100,14 +100,14 @@ dispositivo reale; i pacchetti possono variare per regione, operatore o aggiorna
 
 ## Installazione
 
-Scarica `CleanYourPhone-Setup-0.2.3.exe` da
+Scarica `CleanYourPhone-Setup-0.5.0.exe` da
 [releases/latest](https://github.com/jparedesDS/cleanyourphone-app/releases/latest), oppure compila
 l'app in locale.
 
-SHA-256 dell'installer pubblicato di `v0.2.3`:
+SHA-256 dell'installer pubblicato di `v0.5.0`:
 
 ```text
-2830F4AC481465B719AD29AC4C8C11ECCC2789AE2F953297220EB27807C1BAB9
+F97BBA1493C9CFFD4E2FF3D76657C096F5EFD56B1F8D4253C79BE34B82C18AF9
 ```
 
 L'installer è per utente, crea un collegamento nel menu Start e non richiede privilegi di
@@ -170,7 +170,7 @@ Lo script:
 Risultati:
 
 - `dist/CleanYourPhone/CleanYourPhone.exe` (app portabile onedir)
-- `dist/CleanYourPhone-Setup-0.2.3.exe` (installer)
+- `dist/CleanYourPhone-Setup-0.5.0.exe` (installer)
 
 Imposta `CLEANYOURPHONE_CLI` sul sidecar congelato ed esegui
 `python -m pytest tests/test_cli_contract.py` per includere il test di contratto con il sidecar reale.
@@ -186,7 +186,7 @@ python -m cleanyourphone_app --version
 La suite dell'app copre le protezioni della connessione, il pinning del seriale, la conferma del
 profilo `documented`, l'applicazione uno per lotto, il blocco senza backup, l'annullamento, i payload
 di feedback, il consenso al feedback e i testi dell'interfaccia. Il risultato pubblicato della suite
-`0.2.3` è **533 superati, 6 saltati**.
+`0.5.0` è **533 superati, 6 saltati**.
 
 ## Mappa del repository
 
@@ -200,7 +200,7 @@ di feedback, il consenso al feedback e i testi dell'interfaccia. Il risultato pu
 | `scripts/build-app.ps1` | Compila l'app, le fa uno smoke test e compila l'installer. |
 | `packaging/installer.iss` | Installer Inno Setup per utente. |
 | `docs/superpowers/` | Design storico e piano di implementazione. |
-| `tests/` | Suite pytest; 533 superati, 6 saltati su `0.2.3`. |
+| `tests/` | Suite pytest; 533 superati, 6 saltati su `0.5.0`. |
 
 ## Limitazioni
 

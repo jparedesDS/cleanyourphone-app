@@ -45,7 +45,7 @@
 
 ## 狀態
 
-`v0.2.3` 是 Early MVP，僅支援 Windows 10/11 x64，而且**未經程式碼簽署**。已在
+`v0.5.0` 是 Early MVP，僅支援 Windows 10/11 x64，而且**未經程式碼簽署**。已在
 **OnePlus 6T（Android 11）** 上完成端對端測試：連接、檢查、備份、檢視、停用一個套件、
 驗證、完成與復原。
 
@@ -99,12 +99,12 @@
 
 從
 [releases/latest](https://github.com/jparedesDS/cleanyourphone-app/releases/latest) 下載
-`CleanYourPhone-Setup-0.2.3.exe`，或在本機建置。
+`CleanYourPhone-Setup-0.5.0.exe`，或在本機建置。
 
-已發佈 `v0.2.3` 安裝程式的 SHA-256：
+已發佈 `v0.5.0` 安裝程式的 SHA-256：
 
 ```text
-2830F4AC481465B719AD29AC4C8C11ECCC2789AE2F953297220EB27807C1BAB9
+F97BBA1493C9CFFD4E2FF3D76657C096F5EFD56B1F8D4253C79BE34B82C18AF9
 ```
 
 安裝程式以每位使用者為範圍，會建立開始功能表捷徑，且不需要系統管理員權限。它會安裝到
@@ -161,7 +161,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-app.ps1
 輸出：
 
 - `dist/CleanYourPhone/CleanYourPhone.exe`（可攜式 onedir 應用程式）
-- `dist/CleanYourPhone-Setup-0.2.3.exe`（安裝程式）
+- `dist/CleanYourPhone-Setup-0.5.0.exe`（安裝程式）
 
 將 `CLEANYOURPHONE_CLI` 設為凍結的 sidecar，並執行
 `python -m pytest tests/test_cli_contract.py`，以納入真實 sidecar 的契約測試。
@@ -175,7 +175,7 @@ python -m cleanyourphone_app --version
 ```
 
 應用程式的測試套件涵蓋連線防護、序號綁定、documented 設定檔確認、每批只套用一個、備份
-把關、復原、意見回饋內容、意見回饋同意與 UI 文案。已發佈的 `0.2.3` 測試套件結果為
+把關、復原、意見回饋內容、意見回饋同意與 UI 文案。已發佈的 `0.5.0` 測試套件結果為
 **533 通過、6 略過**。
 
 ## 儲存庫導覽
@@ -190,7 +190,7 @@ python -m cleanyourphone_app --version
 | `scripts/build-app.ps1` | 建置應用程式、進行 smoke test 並編譯安裝程式。 |
 | `packaging/installer.iss` | 每位使用者的 Inno Setup 安裝程式。 |
 | `docs/superpowers/` | 歷史設計與實作計畫。 |
-| `tests/` | Pytest 測試套件；`0.2.3` 上 533 通過、6 略過。 |
+| `tests/` | Pytest 測試套件；`0.5.0` 上 533 通過、6 略過。 |
 
 ## 限制
 
