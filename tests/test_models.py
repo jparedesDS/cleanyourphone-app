@@ -3,17 +3,17 @@ import dataclasses
 import pytest
 
 from cleanyourphone_app.domain.models import (
+    CONNECT_EVENTS,
     AdsData,
     BisectState,
+    ConnectEvent,
     Hint,
     ImportPlan,
-    RebootResult,
-    RecheckData,
-    CONNECT_EVENTS,
-    ConnectEvent,
     PlanData,
     PlanRow,
     ProbeData,
+    RebootResult,
+    RecheckData,
 )
 
 
@@ -493,8 +493,8 @@ def test_ads_from_dict_and_unknown_keys_ignored():
         lambda d: d.update(sdk="34"),
         lambda d: d.update(silence_supported="yes"),
         lambda d: d.update(rows="x"),
-        lambda d: d["rows"][0].update(action="uninstall"),
-        lambda d: d["guides"][0]["open"][0].update(screen="web"),
+        lambda d: d["rows"][0].update(action=3),
+        lambda d: d["guides"][0]["open"][0].update(screen=None),
         lambda d: d["guides"][0].update(steps=[1]),
     ],
 )
@@ -583,8 +583,6 @@ def test_import_plan_from_dict():
     assert plan.rows[0].installed is False and plan.rows[0].blocked is None
     with pytest.raises(ValueError):
         ImportPlan.from_dict({"rows": [{"package": "a.b", "kind": "silenced", "why": "w", "installed": "no"}]})
-    with pytest.raises(ValueError):
-        ImportPlan.from_dict({"rows": [{"package": "a.b", "kind": "other", "why": "w", "installed": True}]})
 
 
 def test_reboot_result_from_dict():
@@ -595,7 +593,7 @@ def test_reboot_result_from_dict():
     off = RebootResult.from_dict({"status": "wifi_dropped", "message": "m", "next": "n", "checks": []})
     assert off.next == "n" and off.checks == ()
     with pytest.raises(ValueError):
-        RebootResult.from_dict({"status": "rebooted", "message": "m"})
+        RebootResult.from_dict({"status": 3, "message": "m"})
     with pytest.raises(ValueError):
         RebootResult.from_dict({"status": "ok", "message": "m", "checks": [{"check": "", "status": "PASS"}]})
 
@@ -611,3 +609,29 @@ def test_connect_event_hints():
         ConnectEvent.from_dict({**base, "hints": "x"})
     with pytest.raises(ValueError):
         ConnectEvent.from_dict({**base, "hints": [{"message": "m"}]})
+
+
+def test_ads_drops_unknown_actions_and_screens_with_counts():
+    import copy
+
+    payload = copy.deepcopy(ADS)
+    payload["rows"].append(
+        {"package": "x.y", "kind": "ads", "action": "uninstall", "name": "Bad"}
+    )
+    payload["guides"][0]["open"].append({"package": "x.y", "screen": "web"})
+    data = AdsData.from_dict(payload)
+    assert [row.package for row in data.rows] == ["a.b"]
+    assert data.dropped_rows == 1
+    assert len(data.guides[0].open) == 1 and data.guides[0].dropped_open == 1
+
+
+def test_import_row_unknown_kind_is_unsupported():
+    plan = ImportPlan.from_dict(
+        {"rows": [{"package": "a.b", "kind": "hidden", "why": "w", "installed": True}]}
+    )
+    assert plan.rows[0].kind == "unsupported"
+
+
+def test_reboot_unknown_status_maps_to_unknown():
+    result = RebootResult.from_dict({"status": "rebooting", "message": "m", "next": "n"})
+    assert (result.status, result.message, result.next) == ("unknown", "m", "n")

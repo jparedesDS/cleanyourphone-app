@@ -375,6 +375,20 @@ def _choice(
     return value
 
 
+def _known_or(
+    payload: Mapping[str, Any],
+    key: str,
+    label: str,
+    allowed: tuple[str, ...],
+    fallback: str,
+) -> str:
+    """A string from ``allowed``, else ``fallback`` for a newer CLI's value."""
+    value = payload.get(key)
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be a string")
+    return value if value in allowed else fallback
+
+
 def _texts(value: Any, label: str) -> tuple[str, ...]:
     items = _list(value, label)
     for index, item in enumerate(items):
@@ -433,18 +447,26 @@ class AdsGuide:
     title: str
     steps: tuple[str, ...] = ()
     open: tuple[AdsOpen, ...] = ()
+    dropped_open: int = 0
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> AdsGuide:
         payload = _mapping(payload, "ads guide")
+        opens: list[AdsOpen] = []
+        dropped = 0
+        for index, item in enumerate(_list(payload.get("open"), "ads guide open")):
+            label = f"ads guide open[{index}]"
+            screen = _mapping(item, label).get("screen")
+            if isinstance(screen, str) and screen not in ("app", "notifications"):
+                dropped += 1  # a screen this app cannot open: never guess
+                continue
+            opens.append(AdsOpen.from_dict(item, label))
         return cls(
             brand=_text(payload, "brand", "ads guide brand"),
             title=_text(payload, "title", "ads guide title", required=True),
             steps=_texts(payload.get("steps"), "ads guide steps"),
-            open=tuple(
-                AdsOpen.from_dict(item, f"ads guide open[{index}]")
-                for index, item in enumerate(_list(payload.get("open"), "ads guide open"))
-            ),
+            open=tuple(opens),
+            dropped_open=dropped,
         )
 
 
@@ -455,20 +477,30 @@ class AdsData:
     silence_supported: bool
     rows: tuple[AdsRow, ...] = ()
     guides: tuple[AdsGuide, ...] = ()
+    dropped_rows: int = 0
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> AdsData:
         payload = _mapping(payload, "ads")
+        rows: list[AdsRow] = []
+        dropped = 0
+        for item in _list(payload.get("rows"), "ads rows"):
+            action = _mapping(item, "ads row").get("action")
+            if isinstance(action, str) and action not in ("disable", "silence"):
+                dropped += 1  # an action this app does not know is never offered
+                continue
+            rows.append(AdsRow.from_dict(item))
         return cls(
             brand=_text(payload, "brand", "ads brand"),
             sdk=_int(payload, "sdk", "ads sdk"),
             silence_supported=_required_bool(
                 payload, "silence_supported", "ads silence_supported"
             ),
-            rows=tuple(AdsRow.from_dict(r) for r in _list(payload.get("rows"), "ads rows")),
+            rows=tuple(rows),
             guides=tuple(
                 AdsGuide.from_dict(g) for g in _list(payload.get("guides"), "ads guides")
             ),
+            dropped_rows=dropped,
         )
 
 
@@ -595,7 +627,10 @@ class ImportRow:
         payload = _mapping(payload, "import row")
         return cls(
             package=_text(payload, "package", "import row package", required=True),
-            kind=_choice(payload, "kind", "import row kind", _CHANGE_KINDS),
+            # "unsupported" rows are shown but never actionable.
+            kind=_known_or(
+                payload, "kind", "import row kind", _CHANGE_KINDS, "unsupported"
+            ),
             why=_text(payload, "why", "import row why"),
             installed=_required_bool(payload, "installed", "import row installed"),
             blocked=_optional_text(payload, "blocked", "import row blocked"),
@@ -644,7 +679,9 @@ class RebootResult:
     def from_dict(cls, payload: Mapping[str, Any]) -> RebootResult:
         payload = _mapping(payload, "reboot")
         return cls(
-            status=_choice(payload, "status", "reboot status", REBOOT_STATUSES),
+            status=_known_or(
+                payload, "status", "reboot status", REBOOT_STATUSES, "unknown"
+            ),
             message=_text(payload, "message", "reboot message"),
             next=_optional_text(payload, "next", "reboot next"),
             checks=tuple(

@@ -1104,7 +1104,14 @@ def test_ads_rejects_bad_json(base_env):
 
 
 def test_ads_rejects_a_malformed_row(base_env):
-    bad = json.dumps({"brand": "x", "sdk": 34, "silence_supported": True, "rows": [{"package": "a", "action": "nuke", "name": "n"}]})
+    bad = json.dumps(
+        {
+            "brand": "x",
+            "sdk": 34,
+            "silence_supported": True,
+            "rows": [{"package": "a", "action": 3, "name": "n"}],
+        }
+    )
     with pytest.raises(CliProtocolError):
         make_client(base_env, FAKE_CLI_ADS_JSON=bad).ads()
 
