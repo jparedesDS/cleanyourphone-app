@@ -20,7 +20,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -47,6 +47,9 @@ if TYPE_CHECKING:
 
 class CheckPage(Page):
     """Run ``probe`` and route the phone to Backup or the Blocked screen."""
+
+    # A supported phone was identified; the window runs ``recheck`` for it.
+    identified = Signal(object)
 
     def __init__(
         self,
@@ -357,6 +360,7 @@ class CheckPage(Page):
             self._block(decision)
             return
 
+        self.identified.emit(result)
         self._show_ads_choice()
         if decision.reason == "ads_only":
             return

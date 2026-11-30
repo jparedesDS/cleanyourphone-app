@@ -70,6 +70,27 @@ class CliProtocolError(CliError):
     """The sidecar returned an unexpected exit code or JSON shape."""
 
 
+class CliRefused(CliProtocolError):
+    """The sidecar refused a step (exit 2) and said why in plain words.
+
+    ``detail`` is the CLI's own ``error:`` message without the prefix, ready
+    to show; it is empty when the CLI printed none.
+    """
+
+    def __init__(self, message: str, detail: str = "") -> None:
+        super().__init__(message)
+        self.detail = detail
+
+
+def _refusal_detail(stderr: str) -> str:
+    """The CLI's ``error:`` lines, or its last line when it printed none."""
+    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
+    errors = [line[len("error:"):].strip() for line in lines if line.startswith("error:")]
+    if errors:
+        return " ".join(errors)
+    return lines[-1] if lines else ""
+
+
 def _tail(text: str, limit: int = _STDERR_TAIL) -> str:
     text = text.strip()
     if not text:
@@ -664,6 +685,12 @@ class CliClient:
             raise CliProtocolError(
                 _message(args, f"exited with {result.returncode}", result.stderr)
             )
+        return self._parse_json(args, result, parser)
+
+    @staticmethod
+    def _parse_json(
+        args: Sequence[str], result: CliResult, parser: Callable[[Any], _T]
+    ) -> _T:
         try:
             payload = json.loads(result.stdout)
         except json.JSONDecodeError as exc:
@@ -802,7 +829,16 @@ class CliClient:
             if sub != "start":
                 raise ValueError("last_session only applies to 'start'")
             args.append("--last-session")
-        return self._read_json(tuple(args), BisectState.from_dict)
+        argv = tuple(args)
+        result = self.run(argv)
+        if result.returncode == 2:
+            # A refused step (verify failed, a different answer is pending,
+            # nothing to check): the wizard shows this message and a way out.
+            raise CliRefused(
+                _message(argv, "exited with 2", result.stderr),
+                _refusal_detail(result.stderr),
+            )
+        return self._parse_json(argv, result, BisectState.from_dict)
 
     def recheck(self) -> RecheckData:
         return self._read_json(("--json", "recheck"), RecheckData.from_dict)
@@ -875,6 +911,11 @@ class CliClient:
         if any(not isinstance(package, str) or not package.strip() for package in batch):
             raise ValueError("package ids must be non-empty strings")
         return self.run(("disable", *batch))
+
+    def enable(self, package: str) -> CliResult:
+        """Turn one app back on (``enable <pkg>``), e.g. one now protected."""
+        _package_id(package)
+        return self.run(("enable", package))
 
     def restore_dry_run(self) -> CliResult:
         return self.run(("restore", "--dry-run"))

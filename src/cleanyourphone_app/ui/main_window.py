@@ -4,6 +4,13 @@ Feature pages are added later through :meth:`MainWindow.register_page`. Until
 then each flow state has a small translated placeholder so the shell can be
 built and tested on its own. The window always starts on ``welcome`` and the
 language switch is part of the fixed header, so it is visible on every screen.
+
+Once Check identifies a supported phone, the window runs ``recheck`` on a
+worker and, when something needs attention, shows one banner at a time: a
+search for what broke left half-way (opens the wizard to resume it), apps
+CleanYourPhone turned off that are now protected (``enable`` each, after a
+confirmation) and apps the system turned back on (a backup, then
+``reapply``). ``reapply`` is never offered while a search is in progress.
 """
 
 from __future__ import annotations
@@ -34,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from cleanyourphone_app.domain.apply import ApplySummary
+from cleanyourphone_app.domain.models import ImportPlan, RecheckData
 from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.services.adb import AdbError, AdbInfo, DeviceEntry
 from cleanyourphone_app.services.logging import LOGGER_NAME
@@ -50,10 +58,12 @@ from cleanyourphone_app.ui.pages.ads_review import AdsReviewPage
 from cleanyourphone_app.ui.pages.guides import GuidesPage
 from cleanyourphone_app.ui.pages.apply import ApplyPage
 from cleanyourphone_app.ui.pages.backup import BackupPage
+from cleanyourphone_app.ui.pages.bisect import BisectPage
 from cleanyourphone_app.ui.pages.blocked import SAFETY_DOCS_URL, BlockedPage
 from cleanyourphone_app.ui.pages.check import CheckPage
 from cleanyourphone_app.ui.pages.connect import ConnectPage, transport_for
 from cleanyourphone_app.ui.pages.done import DonePage
+from cleanyourphone_app.ui.pages.import_review import ImportReviewPage
 from cleanyourphone_app.ui.pages.review import ReviewPage
 from cleanyourphone_app.ui.pages.setup import SetupPage
 from cleanyourphone_app.ui.pages.welcome import WelcomePage
@@ -76,7 +86,9 @@ FLOW_PAGES: tuple[str, ...] = (
 PAGE_NAMES: tuple[str, ...] = (
     *FLOW_PAGES,
     "ads_review",
+    "import_review",
     "guides",
+    "bisect",
     "blocked",
     "error",
     "setup",
@@ -95,6 +107,7 @@ STEP_FOR_PAGE: dict[str, str] = {
     "backup": "backup",
     "review": "review",
     "ads_review": "review",
+    "import_review": "review",
     "apply": "apply",
     "done": "done",
     "guides": "done",
@@ -167,6 +180,13 @@ class MainWindow(QMainWindow):
         self.guides_page: GuidesPage | None = None
         self._current_page = "welcome"
         self._guides_return = "done"
+        self._bisect_return = "done"
+        self.bisect_page: BisectPage | None = None
+        self.import_review_page: ImportReviewPage | None = None
+        self._recheck_mode = ""
+        self._recheck_item: tuple[str, object] | None = None
+        self._recheck_queue: list[tuple[str, object]] = []
+        self._recheck_result: tuple[str, dict[str, object]] | None = None
         self.apply_page: ApplyPage | None = None
         self.done_page: DonePage | None = None
         self.blocked_page: BlockedPage | None = None
@@ -187,6 +207,10 @@ class MainWindow(QMainWindow):
         self._download_call.succeeded.connect(self._download_succeeded)
         self._download_call.failed.connect(self._download_failed)
         self._download_call.finished.connect(self._download_finished)
+        self._recheck_call = BackgroundCall(self)
+        self._recheck_call.succeeded.connect(self._recheck_succeeded)
+        self._recheck_call.failed.connect(self._recheck_failed)
+        self._recheck_call.finished.connect(self._recheck_finished)
 
         self._build_ui()
         self._register_default_pages()
@@ -313,6 +337,37 @@ class MainWindow(QMainWindow):
         update_layout.addWidget(self.update_later_button)
         root_layout.addWidget(self.update_banner)
 
+        self.recheck_banner = QFrame(central)
+        self.recheck_banner.setObjectName("RecheckBanner")
+        self.recheck_banner.hide()
+        recheck_layout = QHBoxLayout(self.recheck_banner)
+        recheck_layout.setContentsMargins(28, 8, 28, 8)
+        recheck_layout.setSpacing(10)
+
+        self.recheck_label = QLabel(self.recheck_banner)
+        self.recheck_label.setObjectName("recheck_label")
+        self.recheck_label.setProperty("role", "body")
+        self.recheck_label.setWordWrap(True)
+
+        self.recheck_button = QPushButton(self.recheck_banner)
+        self.recheck_button.setObjectName("recheck_button")
+        self.recheck_button.setProperty("primary", True)
+        self.recheck_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.recheck_button.setAutoDefault(False)
+        self.recheck_button.clicked.connect(self._recheck_action)
+
+        self.recheck_dismiss_button = QPushButton(self.recheck_banner)
+        self.recheck_dismiss_button.setObjectName("recheck_dismiss_button")
+        self.recheck_dismiss_button.setProperty("role", "language")
+        self.recheck_dismiss_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.recheck_dismiss_button.setAutoDefault(False)
+        self.recheck_dismiss_button.clicked.connect(self._dismiss_recheck)
+
+        recheck_layout.addWidget(self.recheck_label, 1)
+        recheck_layout.addWidget(self.recheck_button)
+        recheck_layout.addWidget(self.recheck_dismiss_button)
+        root_layout.addWidget(self.recheck_banner)
+
         step_bar = QFrame(central)
         step_bar.setObjectName("StepBar")
         step_layout = QHBoxLayout(step_bar)
@@ -356,6 +411,7 @@ class MainWindow(QMainWindow):
         self.register_page("connect", self.connect_page)
 
         self.check_page = CheckPage(self.context)
+        self.check_page.identified.connect(self._phone_identified)
         self.register_page("check", self.check_page)
 
         self.backup_page = BackupPage(self.context)
@@ -375,7 +431,19 @@ class MainWindow(QMainWindow):
         self.register_page("apply", self.apply_page)
 
         self.done_page = DonePage(self.context)
+        self.done_page.import_loaded.connect(self._show_import)
         self.register_page("done", self.done_page)
+
+        self.import_review_page = ImportReviewPage(self.context)
+        self.import_review_page.round_started.connect(self._start_import_round)
+        self.import_review_page.back_requested.connect(
+            lambda: self.show_page("done")
+        )
+        self.register_page("import_review", self.import_review_page)
+
+        self.bisect_page = BisectPage(self.context)
+        self.bisect_page.closed.connect(self._leave_bisect)
+        self.register_page("bisect", self.bisect_page)
         if self.ads_review_page is not None:
             self.ads_review_page.finished_manual.connect(self._present_done)
 
@@ -652,6 +720,8 @@ class MainWindow(QMainWindow):
             )
         if canonical == "guides" and self._current_page != "guides":
             self._guides_return = self._current_page
+        if canonical == "bisect" and self._current_page != "bisect":
+            self._bisect_return = self._current_page
         self.stack.setCurrentWidget(page)
         self._current_page = canonical
         if canonical == "blocked":
@@ -660,7 +730,12 @@ class MainWindow(QMainWindow):
             if link is None and reason is not None:
                 link = SAFETY_DOCS_URL
             self._show_blocked(reason, link)
-        lookup = self._guides_return if canonical == "guides" else canonical
+        if canonical == "guides":
+            lookup = self._guides_return
+        elif canonical == "bisect":
+            lookup = self._bisect_return
+        else:
+            lookup = canonical
         step = STEP_FOR_PAGE.get(lookup)
         if step is not None:
             self._set_current_step(step)
@@ -678,6 +753,213 @@ class MainWindow(QMainWindow):
         if target not in self._pages or target == "guides":
             target = "done"
         self.show_page(target)
+
+    def _leave_bisect(self) -> None:
+        """Return to the page that opened the search (Done, Check, ...)."""
+        target = self._bisect_return
+        if target not in self._pages or target == "bisect":
+            target = "done"
+        self.show_page(target)
+
+    def _show_import(self, plan: object) -> None:
+        """Show a loaded selection file's rows; nothing is applied yet."""
+        if not isinstance(plan, ImportPlan) or self.import_review_page is None:
+            return
+        self.import_review_page.show_plan(plan)
+        self.show_page("import_review")
+
+    def _start_import_round(self) -> None:
+        """A loaded selection goes through a fresh Backup and Apply."""
+        for page in (self.backup_page, self.apply_page):
+            reset = getattr(page, "reset", None)
+            if callable(reset):
+                reset()
+
+    # ------------------------------------------------------------- recheck
+
+    def _phone_identified(self, probe: object) -> None:
+        """Check what changed on this phone since the last session."""
+        if self._recheck_call.active:
+            return
+        self._recheck_mode = "read"
+        self._recheck_item = None
+        self._recheck_queue = []
+        self._recheck_result = None
+        self.recheck_banner.hide()
+        cli = self.context.cli
+        # Resolved on the worker: any failure only means "no banner".
+        self._recheck_call.start(lambda: cli.recheck())
+
+    def _recheck_succeeded(self, result: object) -> None:
+        mode = self._recheck_mode
+        if mode == "read":
+            if not isinstance(result, RecheckData):
+                return
+            queue: list[tuple[str, object]] = []
+            if result.bisect_in_progress:
+                queue.append(("bisect", None))
+            if result.protected_now:
+                queue.append(("protected", tuple(result.protected_now)))
+            back = len(result.reenabled) + len(result.unsilenced)
+            # The CLI refuses reapply during a search: never offer it then.
+            if back and not result.bisect_in_progress:
+                queue.append(("reapply", back))
+            self._recheck_queue = queue
+            self._recheck_result = None
+            self._next_recheck()
+            return
+        if isinstance(result, tuple) and len(result) == 2:
+            key, kwargs = result
+            self._recheck_result = (str(key), dict(kwargs))
+        self._next_recheck()
+
+    def _recheck_failed(self, error: object) -> None:
+        logging.getLogger(LOGGER_NAME).warning(
+            "recheck %s failed: %s", self._recheck_mode, type(error).__name__
+        )
+        if self._recheck_mode == "read":
+            return  # best effort: no banner
+        key = (
+            "recheck.reapply_failed"
+            if self._recheck_mode == "reapply"
+            else "recheck.enable_failed"
+        )
+        self._recheck_result = (key, {"packages": ""})
+        self._next_recheck()
+
+    def _recheck_finished(self) -> None:
+        self._render_recheck()
+
+    def _next_recheck(self) -> None:
+        self._recheck_item = self._recheck_queue.pop(0) if self._recheck_queue else None
+        self._render_recheck()
+
+    def _recheck_item_text(self) -> str:
+        tr = self.context.translator.tr
+        item = self._recheck_item
+        if item is None:
+            return ""
+        kind, data = item
+        if kind == "bisect":
+            return tr("recheck.bisect")
+        if kind == "protected":
+            count = len(data) if isinstance(data, tuple) else 0
+            key = "recheck.protected_one" if count == 1 else "recheck.protected_n"
+            return tr(key, count=count)
+        count = int(data) if isinstance(data, int) else 0
+        key = "recheck.reenabled_one" if count == 1 else "recheck.reenabled_n"
+        return tr(key, count=count)
+
+    def _render_recheck(self) -> None:
+        tr = self.context.translator.tr
+        busy = self._recheck_call.active and self._recheck_mode != "read"
+        parts: list[str] = []
+        if busy:
+            parts.append(tr("recheck.working"))
+        else:
+            if self._recheck_result is not None:
+                key, kwargs = self._recheck_result
+                parts.append(tr(key, **kwargs))
+            text = self._recheck_item_text()
+            if text:
+                parts.append(text)
+        if not parts:
+            self.recheck_banner.hide()
+            return
+        self.recheck_label.setText(" ".join(parts))
+        self.recheck_label.setAccessibleName(self.recheck_label.text())
+        item = self._recheck_item
+        if item is not None:
+            action = {
+                "bisect": "recheck.bisect_action",
+                "protected": "recheck.protected_action",
+                "reapply": "recheck.reenabled_action",
+            }[item[0]]
+            self.recheck_button.setText(tr(action))
+            self.recheck_button.setAccessibleName(self.recheck_button.text())
+        self.recheck_button.setVisible(item is not None and not busy)
+        self.recheck_button.setEnabled(not busy)
+        self.recheck_dismiss_button.setText(
+            tr("recheck.later") if item is not None else tr("common.close")
+        )
+        self.recheck_dismiss_button.setAccessibleName(
+            self.recheck_dismiss_button.text()
+        )
+        self.recheck_dismiss_button.setVisible(not busy)
+        self.recheck_banner.show()
+
+    def _dismiss_recheck(self, checked: bool = False) -> None:
+        if self._recheck_call.active and self._recheck_mode != "read":
+            return
+        self._recheck_item = None
+        self._recheck_queue = []
+        self._recheck_result = None
+        self.recheck_banner.hide()
+
+    def _recheck_action(self, checked: bool = False) -> None:
+        item = self._recheck_item
+        if item is None or self._recheck_call.active:
+            return
+        tr = self.context.translator.tr
+        kind, data = item
+        if kind == "bisect":
+            self._recheck_result = None
+            self._next_recheck()
+            self.show_page("bisect")
+            return
+        if self._writes_in_flight():
+            self.statusBar().showMessage(tr("recheck.busy"), 6000)
+            return
+        cli = self.context.cli
+        if kind == "protected":
+            rows = data if isinstance(data, tuple) else ()
+            lines = "\n".join(
+                f"• {row.package}" + (f" — {row.reason}" if row.reason else "")
+                for row in rows
+            )
+            answer = QMessageBox.question(
+                self,
+                tr("recheck.protected_title"),
+                tr("recheck.protected_confirm", packages=lines),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            packages = tuple(row.package for row in rows)
+
+            def enable_all() -> tuple[str, dict[str, object]]:
+                failed: list[str] = []
+                for package in packages:
+                    try:
+                        ok = bool(getattr(cli.enable(package), "ok", False))
+                    except Exception:  # noqa: BLE001 - reported as not enabled
+                        ok = False
+                    if not ok:
+                        failed.append(package)
+                if failed:
+                    return "recheck.enable_failed", {"packages": ", ".join(failed)}
+                return "recheck.enable_done", {"count": len(packages)}
+
+            self._start_recheck_write("enable", enable_all)
+            return
+
+        def backup_then_reapply() -> tuple[str, dict[str, object]]:
+            # reapply needs a backup for the phone's current build.
+            if not bool(getattr(cli.backup(), "ok", False)):
+                return "recheck.backup_failed", {}
+            if not bool(getattr(cli.reapply(), "ok", False)):
+                return "recheck.reapply_failed", {}
+            return "recheck.reapply_done", {}
+
+        self._start_recheck_write("reapply", backup_then_reapply)
+
+    def _start_recheck_write(self, mode: str, call) -> None:
+        self._recheck_mode = mode
+        self._recheck_result = None
+        if not self._recheck_call.start(call):
+            self._recheck_mode = ""
+        self._render_recheck()
 
     def _restart_after_block(self) -> None:
         """Throw away the blocked session before returning to Welcome."""
@@ -698,10 +980,16 @@ class MainWindow(QMainWindow):
             self.guides_page,
             self.apply_page,
             self.done_page,
+            self.import_review_page,
+            self.bisect_page,
         ):
             reset = getattr(page, "reset", None)
             if callable(reset):
                 reset()
+        self._recheck_item = None
+        self._recheck_queue = []
+        self._recheck_result = None
+        self.recheck_banner.hide()
 
     def _present_done(self, summary: object) -> None:
         """Show the summary; the benchmark result travels inside it."""
@@ -755,6 +1043,7 @@ class MainWindow(QMainWindow):
             self._update_cancel.set()
             self._download_call.shutdown(2000)
         self._update_call.shutdown(2000)
+        self._recheck_call.shutdown(2000)
         for page in (
             self.setup_page,
             self.connect_page,
@@ -765,6 +1054,7 @@ class MainWindow(QMainWindow):
             self.guides_page,
             self.apply_page,
             self.done_page,
+            self.bisect_page,
         ):
             shutdown = getattr(page, "shutdown", None)
             if callable(shutdown):
@@ -775,6 +1065,8 @@ class MainWindow(QMainWindow):
         return bool(
             (self.apply_page is not None and self.apply_page.close_blocked)
             or (self.done_page is not None and self.done_page.close_blocked)
+            or (self.bisect_page is not None and self.bisect_page.close_blocked)
+            or (self._recheck_call.active and self._recheck_mode != "read")
         )
 
     def retranslate(self) -> None:
@@ -801,6 +1093,8 @@ class MainWindow(QMainWindow):
             )
         else:
             self.update_open_button.setText(tr("update.open"))
+        if self.recheck_banner.isVisibleTo(self) or self._recheck_item is not None:
+            self._render_recheck()
         self.language_label.setText(tr("common.language"))
         self.language_switch.setAccessibleName(tr("common.language"))
 

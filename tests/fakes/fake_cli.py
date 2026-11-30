@@ -447,8 +447,20 @@ def main(argv: list[str]) -> int:
         return _exit_code(command.upper())
 
     if command == "bisect":
+        code = _exit_code("BISECT")
+        if code == 2:
+            print("SKIP com.example.gone: not installed on this phone any more", file=sys.stderr)
+            print(
+                "error: the last step did not finish; run `cleanyourphone bisect fixed` again",
+                file=sys.stderr,
+            )
+            return code
         print(_json_text("bisect", BISECT))
-        return _exit_code("BISECT")
+        return code
+
+    if command == "enable":
+        print("Enabled " + ", ".join(rest))
+        return _exit_code("ENABLE")
 
     if command == "recheck":
         print(_json_text("recheck", RECHECK))

@@ -124,6 +124,16 @@ QFrame#UpdateBanner {
     border-bottom: 1px solid #A78BFA;
 }
 
+QFrame#RecheckBanner {
+    background-color: #2A2C31;
+    border-bottom: 1px solid #F59E0B;
+}
+
+QFrame#RecheckBanner QLabel {
+    color: #F3F1EC;
+    font-size: 13px;
+}
+
 QFrame#UpdateBanner QLabel {
     color: #F3F1EC;
     font-size: 13px;
@@ -232,6 +242,12 @@ QPushButton[primary="true"]:disabled {
     background-color: #1B1C21;
     color: #A19E96;
     border-color: #1B1C21;
+}
+
+QPushButton[role="answer"] {
+    font-size: 16px;
+    font-weight: 600;
+    padding: 14px 22px;
 }
 
 QPushButton[role="language"] {

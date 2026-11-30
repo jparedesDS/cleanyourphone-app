@@ -17,6 +17,7 @@ from cleanyourphone_app.services.cli import (
     CliClient,
     CliError,
     CliProtocolError,
+    CliRefused,
     CliResult,
 )
 
@@ -1180,6 +1181,27 @@ def test_bisect_rejects_bad_json_and_exit_code(base_env):
         make_client(base_env, FAKE_CLI_INVALID_JSON="1").bisect("status")
     with pytest.raises(CliProtocolError):
         make_client(base_env, FAKE_CLI_BISECT_EXIT="2").bisect("status")
+
+
+def test_bisect_refusal_carries_the_plain_cli_message(base_env):
+    with pytest.raises(CliRefused) as caught:
+        make_client(base_env, FAKE_CLI_BISECT_EXIT="2").bisect("still-broken")
+    # Only the `error:` line, without the prefix or the progress lines.
+    assert caught.value.detail == (
+        "the last step did not finish; run `cleanyourphone bisect fixed` again"
+    )
+
+
+def test_refusal_detail_falls_back_to_the_last_line():
+    assert cli_module._refusal_detail("SKIP a\nsomething odd\n") == "something odd"
+    assert cli_module._refusal_detail("") == ""
+
+
+def test_enable_argv_and_rejects_empty_package(client, fake_log):
+    assert client.enable("com.android.updater").ok
+    assert fake_log.last_args() == ["enable", "com.android.updater"]
+    with pytest.raises(ValueError):
+        client.enable("")
 
 
 def test_recheck_parses(client, fake_log):

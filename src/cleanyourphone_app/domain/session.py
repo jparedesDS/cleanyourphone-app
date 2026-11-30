@@ -392,6 +392,31 @@ class SessionController:
         self.manual_steps = tuple(steps)
         return self.ads_actions
 
+    def another_round(self) -> None:
+        """Start a new ads-path round on the same phone (an imported selection).
+
+        Allowed after Done (or a manual-only finish, which stays in
+        ``REVIEW``). The phone, serial and probe stay; the selection, progress
+        and backup do not: the new round needs its own backup before apply.
+        """
+        self._require_state(
+            SessionState.REVIEW,
+            SessionState.DONE,
+            action="start another round",
+        )
+        if not isinstance(self.probe, ProbeData):
+            raise InvalidTransition("cannot start another round before probing")
+        self.path = "ads"
+        self.profile_id = None
+        self.verification = "device"
+        self.backup_path = None
+        self.selected_packages = ()
+        self.ads_actions = ()
+        self.manual_steps = ()
+        self.completed_batches = 0
+        self.error_message = None
+        self.state = SessionState.BACKUP
+
     def can_apply(self) -> bool:
         """Apply needs a review, a backup, a probe and at least one change.
 

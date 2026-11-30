@@ -7,6 +7,12 @@ journal restore fails, the page offers the backup fallback explicitly, with a
 warning that it reconstructs state from the backup instead of the journal, and
 never retries by itself.
 
+Below the result, three quieter actions help after a cleanup: "Algo no
+funciona" opens the guided search for the change that broke something,
+"Guardar mi selección" saves what this tool changed to a file (``export``) and
+"Cargar una selección" reads such a file (``import``, which never applies) and
+shows its rows for review; applying them goes through Backup and Apply.
+
 On the ads path the count separates disabled from silenced apps, and the
 notification steps the person did on the phone themselves (Android 8-12) are
 listed apart under "You turned these off yourself", with how to turn them back
@@ -19,8 +25,9 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -35,6 +42,7 @@ from cleanyourphone_app.domain.apply import (
     ApplySummary,
     UndoResult,
 )
+from cleanyourphone_app.domain.models import ImportPlan
 from cleanyourphone_app.services.logging import LOGGER_NAME
 from cleanyourphone_app.ui.pages.apply import remaining_text
 from cleanyourphone_app.ui.pages.base import Page
@@ -77,6 +85,9 @@ def _dns_text(data: dict) -> str:
 class DonePage(Page):
     """Summary, confirmation and the explicit backup fallback."""
 
+    # A selection file was read; the window shows its rows for review.
+    import_loaded = Signal(object)
+
     def __init__(
         self,
         context: AppContext,
@@ -98,6 +109,13 @@ class DonePage(Page):
         self._call.succeeded.connect(self._worker_succeeded)
         self._call.failed.connect(self._worker_failed)
         self._call.finished.connect(self._worker_finished)
+        self._file_mode = ""
+        self._file_path = ""
+        self._file_key: str | None = None
+        self._file_call = BackgroundCall(self)
+        self._file_call.succeeded.connect(self._file_succeeded)
+        self._file_call.failed.connect(self._file_failed)
+        self._file_call.finished.connect(self._file_finished)
         self._build_ui()
         self.retranslate()
 
@@ -354,6 +372,38 @@ class DonePage(Page):
         actions.addStretch(1)
         actions.addWidget(self.undo_button)
 
+        self.bisect_button = QPushButton(self)
+        self.bisect_button.setObjectName("done_bisect_button")
+        self.bisect_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bisect_button.clicked.connect(lambda checked=False: self._go("bisect"))
+
+        self.export_button = QPushButton(self)
+        self.export_button.setObjectName("done_export_button")
+        self.export_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.export_button.clicked.connect(self._export)
+
+        self.import_button = QPushButton(self)
+        self.import_button.setObjectName("done_import_button")
+        self.import_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.import_button.clicked.connect(self._import)
+
+        self.file_status_label = QLabel(self)
+        self.file_status_label.setObjectName("done_file_status")
+        self.file_status_label.setProperty("role", "muted")
+        self.file_status_label.setWordWrap(True)
+        self.file_status_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.file_status_label.hide()
+
+        more = QHBoxLayout()
+        more.setContentsMargins(0, 0, 0, 0)
+        more.setSpacing(10)
+        more.addWidget(self.bisect_button)
+        more.addWidget(self.export_button)
+        more.addWidget(self.import_button)
+        more.addStretch(1)
+
         layout.addWidget(self.title_label)
         layout.addWidget(self.body_label)
         layout.addWidget(self.count_label)
@@ -372,6 +422,8 @@ class DonePage(Page):
         layout.addWidget(self.confirm_panel)
         layout.addWidget(self.fallback_panel)
         layout.addLayout(actions)
+        layout.addLayout(more)
+        layout.addWidget(self.file_status_label)
         layout.addStretch(1)
 
     # ---------------------------------------------------------------- summary
@@ -784,6 +836,86 @@ class DonePage(Page):
     def _worker_finished(self) -> None:
         self._set_busy(False)
 
+    # --------------------------------------------------------- selection files
+
+    def _export(self, checked: bool = False) -> None:
+        if self._file_call.active:
+            return
+        path, _filter = QFileDialog.getSaveFileName(
+            self,
+            self.tr("done.export_title"),
+            str(Path.home() / "cleanyourphone-seleccion.json"),
+            self.tr("done.file_filter"),
+        )
+        if not path:
+            return
+        cli = self._cli
+        self._start_file("export", path, lambda: cli.export(path))
+
+    def _import(self, checked: bool = False) -> None:
+        if self._file_call.active:
+            return
+        path, _filter = QFileDialog.getOpenFileName(
+            self,
+            self.tr("done.import_title"),
+            str(Path.home()),
+            self.tr("done.file_filter"),
+        )
+        if not path:
+            return
+        cli = self._cli
+        self._start_file("import", path, lambda: cli.import_plan(path))
+
+    def _start_file(self, mode: str, path: str, call) -> None:
+        self._file_mode = mode
+        self._file_path = path
+        self._set_file_status(None)
+        self._set_file_busy(True)
+        if not self._file_call.start(call):
+            self._set_file_busy(False)
+
+    def _file_succeeded(self, result: object) -> None:
+        if self._file_mode == "export":
+            self._set_file_status(
+                "done.export_saved" if _result_ok(result) else "done.export_failed"
+            )
+            return
+        if isinstance(result, ImportPlan):
+            self._set_file_status(None)
+            self.import_loaded.emit(result)
+            return
+        self._set_file_status("done.import_failed")
+
+    def _file_failed(self, error: object) -> None:
+        logging.getLogger(LOGGER_NAME).warning(
+            "selection %s failed: %s", self._file_mode, type(error).__name__
+        )
+        self._set_file_status(
+            "done.export_failed" if self._file_mode == "export" else "done.import_failed"
+        )
+
+    def _file_finished(self) -> None:
+        self._set_file_busy(False)
+
+    def _set_file_busy(self, busy: bool) -> None:
+        for button in (self.export_button, self.import_button, self.bisect_button):
+            button.setEnabled(not busy)
+
+    def _set_file_status(self, key: str | None) -> None:
+        self._file_key = key
+        if key is None:
+            self.file_status_label.clear()
+            self.file_status_label.hide()
+            return
+        role = "error" if key.endswith("_failed") else "success"
+        if self.file_status_label.property("role") != role:
+            self.file_status_label.setProperty("role", role)
+            self.file_status_label.style().unpolish(self.file_status_label)
+            self.file_status_label.style().polish(self.file_status_label)
+        self.file_status_label.setText(self.tr(key, path=self._file_path))
+        self.file_status_label.setAccessibleName(self.file_status_label.text())
+        self.file_status_label.show()
+
     # ------------------------------------------------------------------ state
 
     def _show_fallback(self) -> None:
@@ -826,9 +958,13 @@ class DonePage(Page):
 
     def shutdown(self) -> None:
         self._call.shutdown(5000)
+        self._file_call.shutdown(5000)
 
     def reset(self) -> None:
         self._call.shutdown(5000)
+        self._file_call.shutdown(5000)
+        self._set_file_status(None)
+        self._set_file_busy(False)
         self._busy = False
         self._mode = ""
         self._undo_done = False
@@ -863,6 +999,13 @@ class DonePage(Page):
         self.undo_button.setText(self.tr("done.undo_all"))
         self.guides_button.setText(self.tr("done.guides_button"))
         self.guides_button.setAccessibleName(self.guides_button.text())
+        self.bisect_button.setText(self.tr("done.bisect_button"))
+        self.export_button.setText(self.tr("done.export_button"))
+        self.import_button.setText(self.tr("done.import_button"))
+        for button in (self.bisect_button, self.export_button, self.import_button):
+            button.setAccessibleName(button.text())
+        if self._file_key is not None:
+            self._set_file_status(self._file_key)
         self.confirm_title_label.setText(self.tr("done.undo_title"))
         self.confirm_body_label.setText(self.tr("done.undo_body"))
         self.dry_run_caption.setText(self.tr("done.undo_dry_run"))
