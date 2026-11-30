@@ -241,3 +241,14 @@ def _sidecar_env() -> dict[str, str]:
     env = dict(os.environ)
     env["CLEANYOURPHONE_PROFILES"] = str(BUNDLED_PROFILES)
     return env
+
+
+def test_readmes_describe_the_search_and_the_banner_truthfully():
+    english = " ".join((APP_ROOT / "README.md").read_text(encoding="utf-8").split())
+    spanish = " ".join((APP_ROOT / "README.es.md").read_text(encoding="utf-8").split())
+    assert "turns your changes back on by halves" in english
+    assert "appears at launch only if an update turned something back on" in english
+    assert "vuelve a activar los cambios por mitades" in spanish
+    assert "aparece un aviso solo si una actualización volvió a activar algo" in spanish
+    assert "disables changes in small groups" not in english
+    assert "desactiva los cambios en grupos" not in spanish

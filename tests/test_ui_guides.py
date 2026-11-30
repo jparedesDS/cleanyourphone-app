@@ -5,6 +5,8 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtGui import QColor, QImage
+from test_ui_check import USB_DEVICE, run_check
+from test_ui_check import FakeCli as CheckCli
 
 from cleanyourphone_app.domain.models import AdsData, ConnectEvent, Hint
 from cleanyourphone_app.domain.session import Transport
@@ -16,8 +18,6 @@ from cleanyourphone_app.ui.pages.ads_review import AdsReviewPage
 from cleanyourphone_app.ui.pages.check import CheckPage
 from cleanyourphone_app.ui.pages.done import DonePage
 from cleanyourphone_app.ui.pages.guides import GuidesPage
-from test_ui_check import USB_DEVICE, run_check
-from test_ui_check import FakeCli as CheckCli
 
 PAYLOAD = {
     "brand": "xiaomi",
@@ -209,7 +209,7 @@ def test_open_button_calls_ads_open_off_the_ui_thread(qtbot):
 
 
 def test_open_failure_says_to_follow_the_steps_by_hand(qtbot):
-    page, cli = make_page(qtbot, GuidesCli(returncode=2))
+    page, _cli = make_page(qtbot, GuidesCli(returncode=2))
     load(qtbot, page)
     entry = page.sections[0].entries[0]
 

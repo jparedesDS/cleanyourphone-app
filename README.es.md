@@ -87,12 +87,12 @@ los paquetes pueden cambiar según región, operadora o actualización.
 - **Silenciar notificaciones.** En Android 13 o superior la app desactiva las notificaciones de la
   app que elijas y puede volver a activarlas. En Android 8 a 12 muestra los pasos «Lo haces tú en el
   móvil».
-- **¿Algo no funciona?** Una búsqueda guiada desactiva los cambios en grupos pequeños y te pide
+- **¿Algo no funciona?** Una búsqueda guiada vuelve a activar los cambios por mitades y te pide
   probar, hasta encontrar cuál causó el problema. Se puede retomar más tarde.
 - **Guardar y cargar una selección.** Guarda en un archivo los paquetes elegidos y cárgalos en otro
   móvil o después de un reinicio de fábrica.
-- **Tras una actualización del sistema.** Un aviso al abrir la app te recuerda volver a comprobar,
-  porque una actualización puede reactivar apps desactivadas.
+- **Tras una actualización del sistema.** Al abrir la app aparece un aviso solo si una
+  actualización volvió a activar algo, y ofrece hacer una copia y volver a aplicar esos cambios.
 - **Lotes y verificación.** Cinco paquetes por lote para un perfil `device`; uno por lote para un
   perfil `documented`, con una comprobación del móvil después de cada uno.
 - **Deshaz todo el journal.** Una sola acción restaura cada cambio que la app registró para ese móvil,

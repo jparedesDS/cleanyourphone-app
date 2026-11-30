@@ -446,4 +446,4 @@ class GuidesPage(Page):
             self.run()
 
 
-__all__ = ["GuidesPage", "GuideSection", "OpenEntry", "screenshot_path"]
+__all__ = ["GuideSection", "GuidesPage", "OpenEntry", "screenshot_path"]
