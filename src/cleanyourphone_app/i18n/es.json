@@ -498,6 +498,8 @@
   "apply.restarting_unlock": "Desbloquea el móvil con tu PIN, patrón o contraseña.",
   "apply.restart_reason.locked": "El móvil se reinició, pero sigue bloqueado y no se pudo comprobar. Desbloquéalo con tu PIN, patrón o contraseña y pulsa «Ya lo he desbloqueado».",
   "apply.unlocked": "Ya lo he desbloqueado",
+  "apply.connected": "Ya está conectado",
+  "apply.restart_reason.disconnected": "El móvil no aparece conectado. Revisa el cable, desbloquéalo y acepta «Permitir depuración USB» si te lo pide.",
   "apply.restart_locked_resume": "Entonces la app sigue con la ronda.",
   "apply.restart_locked_final_resume": "Entonces la app termina la ronda.",
   "apply.reconnect": "Reconectar",

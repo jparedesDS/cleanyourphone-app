@@ -498,6 +498,8 @@
   "apply.restarting_unlock": "Unlock the phone with your PIN, pattern or password.",
   "apply.restart_reason.locked": "The phone restarted, but it is still locked, so it could not be checked. Unlock it with your PIN, pattern or password and press \"I've unlocked it\".",
   "apply.unlocked": "I've unlocked it",
+  "apply.connected": "It's connected",
+  "apply.restart_reason.disconnected": "The phone does not appear connected. Check the cable, unlock it and accept \"Allow USB debugging\" if it asks.",
   "apply.restart_locked_resume": "Then the app carries on with the round.",
   "apply.restart_locked_final_resume": "Then the app finishes the round.",
   "apply.reconnect": "Reconnect",

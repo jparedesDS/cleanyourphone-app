@@ -864,13 +864,19 @@ UNREACHABLE_RESTART: tuple[str, ...] = (
     "wifi_dropped",
     "unauthorized",
     "different_phone",
+    "disconnected",
 )
 
 # Restart statuses that only lost the connection (Wi-Fi rarely comes back by
 # itself; the phone took longer than the wait) or found the phone still
-# locked. Once the same phone is attached again (and, for ``locked``, answers
-# unlocked), the restart counts as done and the round goes on.
-RESUMABLE_RESTART: tuple[str, ...] = ("wifi_dropped", "timeout", "locked")
+# locked or dropped off USB (``disconnected``). Once the same phone is attached
+# again (and, for ``locked`` and ``disconnected``, answers unlocked), the restart counts as done and the round goes on.
+RESUMABLE_RESTART: tuple[str, ...] = (
+    "wifi_dropped",
+    "timeout",
+    "locked",
+    "disconnected",
+)
 
 
 def phone_unlocked(verify: dict) -> bool:
@@ -942,14 +948,14 @@ class CommonRound:
         The caller has confirmed it is the round's phone. The restart counts
         as done: after the test restart the round waits for the restart check
         again (as on ``ok``); after the final restart the round is complete.
-        The phone is read back either way. After ``locked``, ``unlocked`` is
+        The phone is read back either way. After ``locked`` or ``disconnected``, ``unlocked`` is
         the CLI's own signal from the same-phone probe: only ``True`` goes on;
         ``None`` (older CLI, old Android) falls back to a read-only verify.
         """
         lost = self._lost_at
         if lost is None:
             raise RuntimeError("no restart of this round lost the phone")
-        if self._lost_status == "locked":
+        if self._lost_status in ("locked", "disconnected"):
             # Read-only: the phone must answer unlocked before the round goes on.
             verify: dict = {}
             if unlocked is None:
@@ -959,7 +965,7 @@ class CommonRound:
                     self._result(
                         completed=False,
                         verify=verify,
-                        restart_status="locked",
+                        restart_status=self._lost_status,
                         restart_message=self._lost_message,
                     ),
                     final_restart=lost == "final",

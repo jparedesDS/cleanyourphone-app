@@ -723,6 +723,7 @@ REBOOT_STATUSES = (
     "timeout",
     "different_phone",  # CLI 0.6.0: another adb.device_key came back
     "locked",  # CLI 0.6.0: restarted, but not unlocked within --unlock-timeout
+    "disconnected",  # CLI 0.6.0: restarted, then dropped off USB (not a lock)
 )
 
 

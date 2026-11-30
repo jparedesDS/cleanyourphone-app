@@ -905,14 +905,17 @@ class ApplyPage(Page):
             return self._reconnected or self._restart_reason == "locked"
         return True
 
+    def _reconnect_label_key(self) -> str:
+        return {
+            "locked": "apply.unlocked",
+            "disconnected": "apply.connected",
+        }.get(self._restart_reason or "", "apply.reconnect")
+
     def _update_actions(self) -> None:
         restart_failed = self._restart_reason is not None
         locked = self._restart_reason == "locked"
         lost = restart_failed and not self._reconnected and not locked
-        set_text(
-            self.reconnect_button,
-            self.tr("apply.unlocked" if locked else "apply.reconnect")
-        )
+        set_text(self.reconnect_button, self.tr(self._reconnect_label_key()))
         self.reconnect_button.setVisible((lost or locked) and not self._busy)
         self.reconnect_button.setEnabled(not self._reconnecting)
         self.connect_again_button.setVisible(lost and not self._busy)
@@ -1042,9 +1045,7 @@ class ApplyPage(Page):
         )
         self.stop_button.setText(self.tr("apply.stop_after_batch"))
         self.undo_button.setText(self.tr("apply.undo_all"))
-        self.reconnect_button.setText(
-            self.tr("apply.unlocked" if self._restart_reason == "locked" else "apply.reconnect")
-        )
+        self.reconnect_button.setText(self.tr(self._reconnect_label_key()))
         if self.unlock_label.isVisibleTo(self):
             self.unlock_label.setText(self.tr("apply.restarting_unlock"))
         self.connect_again_button.setText(self.tr("apply.connect_again"))

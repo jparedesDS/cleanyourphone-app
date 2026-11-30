@@ -913,3 +913,51 @@ def test_apply_body_accessible_name_follows_the_common_text(qtbot):
     page = window.apply_page
     assert "se reinicia" in page.body_label.text()
     assert page.body_label.accessibleName() == page.body_label.text()
+
+
+# ---------------------------------------------------------------------------
+# A phone that dropped off USB after the restart is not "locked"
+# ---------------------------------------------------------------------------
+
+
+def test_disconnected_restart_says_not_connected_and_resumes_once_same_phone_unlocked(qtbot):
+    cli = FakeCommonCli(status="disconnected")
+    cli.report_unlocked = False
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+
+    page = window.apply_page
+    assert window.current_page_name == "apply"
+    text = page.error_label.text()
+    assert "no aparece conectado" in text
+    assert "Permitir depuración USB" in text
+    assert "bloqueado" not in text
+    assert page.reconnect_button.isHidden() is False
+    assert page.reconnect_button.text() == "Ya está conectado"
+    assert page.connect_again_button.isHidden() is False
+    assert page.connect_again_button.text() == "Conectar de nuevo"
+    assert len(cli.disable_calls) == 1
+
+    # Answers, but is still locked: the same check as for `locked` keeps the round stopped.
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: cli.probe_calls == 1, timeout=5000)
+    qtbot.waitUntil(lambda: not page.busy and not page.reconnect_busy, timeout=5000)
+    assert window.current_page_name == "apply"
+    assert cli.reboot_calls == 1
+
+    cli.report_unlocked = True
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    assert cli.reboot_calls == 1  # never restarted again
+    assert len(cli.disable_calls) == 1
+
+
+def test_disconnected_texts_exist_in_both_languages():
+    en, es = Translator("en"), Translator("es")
+    assert es.tr("apply.connected") == "Ya está conectado"
+    assert en.tr("apply.connected") == "It's connected"
+    assert es.tr("apply.restart_reason.disconnected") == (
+        "El móvil no aparece conectado. Revisa el cable, desbloquéalo y acepta "
+        "«Permitir depuración USB» si te lo pide."
+    )
+    assert "Allow USB debugging" in en.tr("apply.restart_reason.disconnected")

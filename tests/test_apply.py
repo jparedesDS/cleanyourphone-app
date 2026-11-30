@@ -1499,3 +1499,22 @@ def test_probe_unlocked_is_optional():
     assert ProbeData.from_dict({**base, "unlocked": False}).unlocked is False
     with pytest.raises(ValueError):
         ProbeData.from_dict({**base, "unlocked": "yes"})
+
+
+def test_disconnected_status_is_known_resumable_and_needs_the_unlocked_signal():
+    assert RebootResult.from_dict({"status": "disconnected", "message": "m"}).status == "disconnected"
+    assert "disconnected" in RESUMABLE_RESTART
+    cli = LockedCli(status="disconnected")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.restart_status == "disconnected"
+    assert round_.can_resume is True and round_.can_continue is False
+    again = round_.resume(unlocked=False)
+    assert again.restart_status == "disconnected"
+    assert round_.can_resume is True
+    done = round_.resume(unlocked=True)
+    assert done.awaiting_restart_check is True and done.restart_status == "ok"
+    assert round_.can_resume is False and round_.can_continue is True
+    assert cli.reboot_calls == 1
