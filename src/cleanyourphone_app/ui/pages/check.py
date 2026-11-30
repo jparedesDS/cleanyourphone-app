@@ -17,6 +17,7 @@ person always picks the path.
 from __future__ import annotations
 
 import logging
+import threading
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
@@ -68,6 +69,9 @@ class CheckPage(Page):
         self._call.succeeded.connect(self._probe_succeeded)
         self._call.failed.connect(self._probe_failed)
         self._call.finished.connect(self._probe_finished)
+        self._hints_cancel = threading.Event()
+        self._hints_call = BackgroundCall(self)
+        self._hints_call.succeeded.connect(self._hints_succeeded)
         self._build_ui()
         self.retranslate()
 
@@ -251,6 +255,44 @@ class CheckPage(Page):
         self._set_busy(True)
         if not self._call.start(self._cli.probe):
             self._set_busy(False)
+        self._fetch_hints()
+
+    def _fetch_hints(self) -> None:
+        """Best effort: ask the CLI for the brand hints when Connect had none.
+
+        Startup auto-skip, code pairing and the device chooser reach this page
+        without a ``connected`` event. ``connect --usb`` reports ``connected``
+        at once for a phone that is already online, with its ``hints``. Any
+        failure leaves the hints empty and never blocks the page.
+        """
+        if self.context.session.hints_known or self._hints_call.active:
+            return
+        cli = self._cli
+        cancel = self._hints_cancel
+        found: list[Hint] = []
+
+        def on_event(event) -> None:
+            if getattr(event, "event", None) == "connected":
+                found.extend(getattr(event, "hints", ()) or ())
+
+        def call() -> tuple[threading.Event, tuple[Hint, ...]]:
+            cli.connect("usb", on_event, cancel, timeout=12)
+            return cancel, tuple(found)
+
+        self._hints_call.start(call)
+
+    def _hints_succeeded(self, result: object) -> None:
+        if not isinstance(result, tuple) or len(result) != 2:
+            return
+        cancel, hints = result
+        # A cancelled call belongs to a phone the person already left.
+        if cancel.is_set() or self.context.session.hints_known:
+            return
+        try:
+            self.context.session.set_hints(hints)
+        except (TypeError, ValueError):
+            return
+        self._render_hints()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -259,10 +301,15 @@ class CheckPage(Page):
 
     def shutdown(self) -> None:
         """Wait briefly for the probe worker when the window is closing."""
+        self._hints_cancel.set()
         self._call.shutdown(5000)
+        self._hints_call.shutdown(2000)
 
     def reset(self) -> None:
         """Return to a pristine page so a new phone can be probed again."""
+        self._hints_cancel.set()
+        self._hints_cancel = threading.Event()
+        self._hints_call.shutdown(2000)
         self._call.shutdown(5000)
         self._busy = False
         self._completed = False

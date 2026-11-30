@@ -67,16 +67,35 @@ def load(qtbot, page: GuidesPage) -> None:
 # ------------------------------------------------------------------- hints
 
 
-def test_connected_event_hints_are_stored_in_the_session():
-    from cleanyourphone_app.ui.pages.connect import ConnectPage
+def test_connected_event_hints_reach_the_session_through_connect(qtbot, tmp_path):
+    from test_ui_connect import FakeCli as ConnectFakeCli
+    from test_ui_connect import qr_page, settle
 
-    context = AppContext.fake(translator=Translator("es"))
-    page = ConnectPage.__new__(ConnectPage)
-    page.context = context
-    hint = Hint("xiaomi_security_settings", "USB debugging (Security settings)", "")
-    context.session.attach("usb-1", Transport.USB)
-    assert ConnectPage._record(page, "usb-1", Transport.USB, (hint,)) is True
-    assert context.session.hints == (hint,)
+    hint = {
+        "code": "xiaomi_security_settings",
+        "message": "USB debugging (Security settings)",
+        "next": "",
+    }
+    cli = ConnectFakeCli(
+        [
+            ConnectEvent.from_dict(
+                {
+                    "event": "connected",
+                    "message": "m",
+                    "next": "",
+                    "serial": "adb-X",
+                    "transport": "wifi",
+                    "hints": [hint],
+                }
+            )
+        ]
+    )
+    page, context = qr_page(qtbot, tmp_path, cli)
+    page.qr_start_button.click()
+    qtbot.waitUntil(lambda: page.next_page == "check", timeout=3000)
+    settle(qtbot, page)
+    assert [h.code for h in context.session.hints] == ["xiaomi_security_settings"]
+    assert context.session.hints_known is True
 
 
 def make_check(qtbot, language, hints):
@@ -106,7 +125,18 @@ def test_oplus_hint_uses_the_spanish_menu_name(qtbot):
     page = make_check(
         qtbot, "es", (Hint("oplus_permission_monitoring", "Disable permission monitoring", ""),)
     )
-    assert "Desactivar la supervisión de permisos" in page.hint_labels[0].text()
+    text = page.hint_labels[0].text()
+    assert "activa la opción «Desactivar la supervisión de permisos»" in text
+
+
+def test_oplus_hint_in_english_says_turn_on_the_option(qtbot):
+    page = make_check(
+        qtbot, "en", (Hint("oplus_permission_monitoring", "x", ""),)
+    )
+    assert (
+        'turn on the option "Disable permission monitoring"'
+        in page.hint_labels[0].text()
+    )
 
 
 def test_unknown_hint_code_falls_back_to_the_cli_text(qtbot):
@@ -257,3 +287,94 @@ def test_main_window_returns_from_guides_to_the_caller(qtbot):
     window.show_page("guides")
     window.guides_page.back_requested.emit()
     assert window.stack.currentWidget() is window.done_page
+
+
+# ------------------------------------------- hints without a connected event
+
+
+class HintCli(CheckCli):
+    """Check-page CLI whose `connect --usb` reports the brand hints."""
+
+    def __init__(self, hints=(), error=None):
+        super().__init__()
+        self.hints = hints
+        self.connect_error = error
+        self.connect_calls: list[tuple[str, float]] = []
+
+    def connect(self, method, on_event, cancel, timeout=135) -> int:
+        self.connect_calls.append((method, timeout))
+        if self.connect_error is not None:
+            raise self.connect_error
+        on_event(
+            ConnectEvent.from_dict(
+                {
+                    "event": "connected",
+                    "message": "m",
+                    "next": "",
+                    "serial": USB_DEVICE.serial,
+                    "transport": "usb",
+                    "hints": list(self.hints),
+                }
+            )
+        )
+        return 0
+
+
+def check_without_connect_event(qtbot, cli):
+    context = AppContext.fake(translator=Translator("es"))
+    # Startup auto-skip, code pairing and the chooser only attach the phone.
+    context.session.attach(USB_DEVICE.serial, Transport.USB)
+    assert context.session.hints_known is False
+    page = CheckPage(context, cli)
+    qtbot.addWidget(page)
+    run_check(qtbot, page)
+    qtbot.waitUntil(lambda: not page._hints_call.active, timeout=3000)
+    return page
+
+
+XIAOMI = {"code": "xiaomi_security_settings", "message": "x", "next": ""}
+
+
+def test_auto_skip_path_fetches_hints_off_the_ui_thread(qtbot):
+    cli = HintCli([XIAOMI])
+    page = check_without_connect_event(qtbot, cli)
+    qtbot.waitUntil(lambda: page.hints_card.isHidden() is False, timeout=3000)
+    assert cli.connect_calls and cli.connect_calls[0][0] == "usb"
+    assert cli.connect_calls[0][1] <= 15
+    assert "Depuración USB" in page.hint_labels[0].text()
+
+
+def test_pairing_path_does_not_refetch_when_hints_are_known(qtbot):
+    cli = HintCli([XIAOMI])
+    context = AppContext.fake(translator=Translator("es"))
+    context.session.attach(USB_DEVICE.serial, Transport.USB)
+    context.session.set_hints(())
+    page = CheckPage(context, cli)
+    qtbot.addWidget(page)
+    run_check(qtbot, page)
+    assert cli.connect_calls == []
+    assert page.hints_card.isHidden() is True
+
+
+def test_hint_fetch_failure_leaves_hints_empty_and_never_blocks(qtbot):
+    from cleanyourphone_app.services.cli import CliError
+
+    page = check_without_connect_event(qtbot, HintCli(error=CliError("boom")))
+    assert page.hints_card.isHidden() is True
+    assert page.context.session.hints == ()
+    assert page.ads_button.isEnabled() is True
+
+
+def test_stepper_keeps_review_highlighted_when_guides_open_from_ads_review(qtbot):
+    from cleanyourphone_app.ui.main_window import MainWindow
+
+    window = MainWindow(AppContext.fake(translator=Translator("es")))
+    qtbot.addWidget(window)
+    window._ensure_real_pages()
+    window.show_page("ads_review")
+    window.show_page("guides")
+    assert window.current_step == "review"
+    window.guides_page.back_requested.emit()
+    window.show_page("done")
+    window.show_page("guides")
+    assert window.current_step == "done"

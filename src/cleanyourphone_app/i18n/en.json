@@ -355,5 +355,5 @@
   "done.guides_button": "See how to turn off ads in the phone's settings",
   "check.hints_title": "Before you continue",
   "hint.xiaomi_security_settings": "On Xiaomi, turn on a second switch: Settings > Additional settings > Developer options > USB debugging (Security settings). It may ask you to sign in or insert a SIM.",
-  "hint.oplus_permission_monitoring": "On Oppo, Realme and OnePlus, turn off permission monitoring: Settings > Additional settings > Developer options > Disable permission monitoring."
+  "hint.oplus_permission_monitoring": "On Oppo, Realme and OnePlus, turn on the option \"Disable permission monitoring\": Settings > Additional settings > Developer options."
 }

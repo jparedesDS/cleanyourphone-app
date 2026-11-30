@@ -30,6 +30,12 @@ datas += [
     for path in sorted((APP / "i18n").glob("*.json"))
 ]
 
+# Bundled screenshots for the ad guides; none ship yet, so an empty glob is fine.
+datas += [
+    (str(path), "cleanyourphone_app/resources/ads")
+    for path in sorted((APP / "resources" / "ads").glob("*.png"))
+]
+
 a = Analysis(
     [str(APP / "__main__.py")],
     pathex=[str(ROOT / "src")],

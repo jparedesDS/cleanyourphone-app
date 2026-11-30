@@ -413,12 +413,14 @@ class ConnectPage(Page):
         return self.context.adb_info or self.context.locate_adb()
 
     def _record(
-        self, serial: str, transport: Transport, hints: tuple = ()
+        self, serial: str, transport: Transport, hints: tuple | None = None
     ) -> bool:
         try:
             self.context.session.attach(serial, transport)
             self.context.cli.set_serial(serial)
-            self.context.session.set_hints(hints)
+            if hints is not None:
+                # Without a `connected` event the Check page asks the CLI.
+                self.context.session.set_hints(hints)
         except (SessionError, ValueError, TypeError):
             self._show_error("connect.failed")
             return False
@@ -724,7 +726,7 @@ class ConnectPage(Page):
         self._finish_connected(serial, transport, event.hints)
 
     def _finish_connected(
-        self, serial: str, transport: Transport, hints: tuple = ()
+        self, serial: str, transport: Transport, hints: tuple | None = None
     ) -> None:
         if not self._record(serial, transport, hints):
             self._show_failure_controls(usb_fallback=False)

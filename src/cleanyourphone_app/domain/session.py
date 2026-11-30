@@ -103,6 +103,7 @@ class SessionController:
         self.ads_actions: tuple[tuple[str, str], ...] = ()
         self.manual_steps: tuple[tuple[str, str, str], ...] = ()
         self.hints: tuple[Hint, ...] = ()
+        self.hints_known = False
         self.completed_batches = 0
         self.blocked_reason: str | None = None
         self.blocked_link: str | None = None
@@ -144,6 +145,7 @@ class SessionController:
         if not all(isinstance(hint, Hint) for hint in checked):
             raise TypeError("hints must be Hint objects")
         self.hints = checked
+        self.hints_known = True
 
     def attach(self, serial: str, transport: Transport) -> None:
         """Pin the device found by the connection page before it is probed.
@@ -288,6 +290,7 @@ class SessionController:
         self.ads_actions = ()
         self.manual_steps = ()
         self.hints = ()
+        self.hints_known = False
         self.completed_batches = 0
         self.blocked_reason = None
         self.blocked_link = None

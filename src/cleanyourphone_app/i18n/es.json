@@ -355,5 +355,5 @@
   "done.guides_button": "Ver cómo apagar anuncios en los ajustes del móvil",
   "check.hints_title": "Antes de seguir",
   "hint.xiaomi_security_settings": "En Xiaomi, activa un segundo interruptor: Ajustes > Ajustes adicionales > Opciones para desarrolladores > Depuración USB (ajustes de seguridad). Puede pedirte iniciar sesión o poner una SIM.",
-  "hint.oplus_permission_monitoring": "En Oppo, Realme y OnePlus, apaga la supervisión de permisos: Ajustes > Ajustes adicionales > Opciones para desarrolladores > Desactivar la supervisión de permisos."
+  "hint.oplus_permission_monitoring": "En Oppo, Realme y OnePlus, activa la opción «Desactivar la supervisión de permisos»: Ajustes > Ajustes adicionales > Opciones para desarrolladores."
 }

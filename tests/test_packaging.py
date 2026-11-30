@@ -79,6 +79,8 @@ def test_app_spec_bundles_the_ui_theme_translations_sidecar_and_profiles():
     assert "resources" in spec
     assert "resources\\cli" in spec or "resources/cli" in spec
     assert "resources\\profiles" in spec or "resources/profiles" in spec
+    assert "resources/ads" in spec or "resources\ads" in spec
+    assert "*.png" in spec
     assert "COLLECT" in spec
     assert "contents_directory" in spec
     assert "CleanYourPhone" in spec

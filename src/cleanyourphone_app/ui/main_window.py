@@ -660,7 +660,8 @@ class MainWindow(QMainWindow):
             if link is None and reason is not None:
                 link = SAFETY_DOCS_URL
             self._show_blocked(reason, link)
-        step = STEP_FOR_PAGE.get(canonical)
+        lookup = self._guides_return if canonical == "guides" else canonical
+        step = STEP_FOR_PAGE.get(lookup)
         if step is not None:
             self._set_current_step(step)
         return canonical
