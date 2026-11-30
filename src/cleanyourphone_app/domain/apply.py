@@ -867,9 +867,30 @@ UNREACHABLE_RESTART: tuple[str, ...] = (
 )
 
 # Restart statuses that only lost the connection (Wi-Fi rarely comes back by
-# itself; the phone took longer than the wait). Once the same phone is
-# attached again, the restart counts as done and the round goes on.
-RESUMABLE_RESTART: tuple[str, ...] = ("wifi_dropped", "timeout")
+# itself; the phone took longer than the wait) or found the phone still
+# locked. Once the same phone is attached again (and, for ``locked``, answers
+# unlocked), the restart counts as done and the round goes on.
+RESUMABLE_RESTART: tuple[str, ...] = ("wifi_dropped", "timeout", "locked")
+
+
+def phone_unlocked(verify: dict) -> bool:
+    """Read-only verify says the phone is open: no FAIL, and SMS (if listed) PASS.
+
+    The SMS app cannot be read until the first unlock, so it is the check that
+    tells a locked phone apart; other WARNs do not keep the round stopped.
+    """
+    checks = verify.get("checks") if isinstance(verify, dict) else None
+    if not isinstance(checks, list) or not checks:
+        return False
+    for check in checks:
+        if not isinstance(check, dict):
+            return False
+        status = str(check.get("status", "")).strip().upper()
+        if status == "FAIL":
+            return False
+        if str(check.get("check", "")).strip() == "SMS" and status != "PASS":
+            return False
+    return True
 
 
 class CommonRound:
@@ -898,6 +919,8 @@ class CommonRound:
         self._stage = "new"  # new -> checking -> finished
         # "test" or "final": the restart that lost the phone, when resumable.
         self._lost_at: str | None = None
+        self._lost_status = ""
+        self._lost_message = ""
 
     @property
     def total_batches(self) -> int:
@@ -924,6 +947,19 @@ class CommonRound:
         lost = self._lost_at
         if lost is None:
             raise RuntimeError("no restart of this round lost the phone")
+        if self._lost_status == "locked":
+            # Read-only: the phone must answer unlocked before the round goes on.
+            verify = self._controller._safe_verify()
+            if not phone_unlocked(verify):
+                return replace(
+                    self._result(
+                        completed=False,
+                        verify=verify,
+                        restart_status="locked",
+                        restart_message=self._lost_message,
+                    ),
+                    final_restart=lost == "final",
+                )
         self._lost_at = None
         if lost == "test":
             self._stage = "checking"
@@ -966,6 +1002,7 @@ class CommonRound:
             # for the same phone after a lost connection.
             if status in RESUMABLE_RESTART:
                 self._lost_at = "test"
+                self._lost_status, self._lost_message = status, message
             return self._result(
                 completed=False, restart_status=status, restart_message=message
             )
@@ -1010,6 +1047,7 @@ class CommonRound:
         if status != "ok":
             if status in RESUMABLE_RESTART:
                 self._lost_at = "final"
+                self._lost_status, self._lost_message = status, message
             return replace(
                 self._result(
                     completed=False, restart_status=status, restart_message=message
@@ -1146,6 +1184,7 @@ __all__ = [
     "ApplySummary",
     "CommonRound",
     "RESUMABLE_RESTART",
+    "phone_unlocked",
     "UndoResult",
     "ads_batches",
 ]

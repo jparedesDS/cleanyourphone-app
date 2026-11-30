@@ -921,11 +921,12 @@ class CliClient:
         """
         if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
             raise ValueError("timeout must be a positive integer")
-        # +15 s: the CLI lets the phone settle before it restarts; +60 s margin.
+        # +15 s: the CLI lets the phone settle before it restarts; +180 s: its own default
+        # wait for the first unlock (--unlock-timeout); +60 s margin.
         return self._read_json(
             ("--json", "reboot", "--wait", "--timeout", str(timeout)),
             RebootResult.from_dict,
-            timeout=timeout + 15 + 60,
+            timeout=timeout + 15 + 180 + 60,
             accepted_returncodes=(0, 1, 2),
         )
 

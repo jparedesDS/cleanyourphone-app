@@ -1244,7 +1244,7 @@ def test_reboot_wait_argv_timeout_and_result(client, fake_log, monkeypatch):
     monkeypatch.setattr(CliClient, "run", spy)
     result = client.reboot_wait(timeout=100)
     assert fake_log.last_args() == ["--json", "reboot", "--wait", "--timeout", "100"]
-    assert seen["timeout"] == 175
+    assert seen["timeout"] == 355
     assert result.status == "ok" and result.next is None and result.checks
 
 

@@ -13,6 +13,7 @@ from cleanyourphone_app.domain.models import (
     ProbeData,
     RebootResult,
 )
+from cleanyourphone_app.domain.apply import ApplyProgress
 from cleanyourphone_app.domain.session import SessionState, Transport
 from cleanyourphone_app.i18n.translator import Translator
 from cleanyourphone_app.services.adb import AdbInfo
@@ -88,6 +89,8 @@ class FakeCommonCli:
         # Statuses for later restarts (the final one); ``status`` otherwise.
         self.later_statuses: list[str] = []
         self.serial: str | None = None
+        # A restarted phone that is not unlocked yet: its SMS app cannot be read.
+        self.phone_locked = False
         self._lock = threading.Lock()
 
     def set_serial(self, serial: str | None) -> None:
@@ -120,6 +123,8 @@ class FakeCommonCli:
         return CliResult(("disable", *batch), 0, "", "")
 
     def verify(self) -> dict:
+        if self.phone_locked:
+            return {"checks": [{"check": "SMS", "status": "WARN", "detail": "cannot read"}]}
         return {"checks": [dict(check) for check in PASS_CHECKS]}
 
     def reboot_wait(self, timeout: int = 180) -> RebootResult:
@@ -128,6 +133,7 @@ class FakeCommonCli:
         status = self.status
         if self.reboot_calls > 1 and self.later_statuses:
             status = self.later_statuses.pop(0)
+        self.phone_locked = status == "locked"
         return RebootResult(status=status, message="cli text")
 
     def restore_dry_run(self) -> CliResult:
@@ -778,3 +784,96 @@ def test_stop_is_not_offered_during_the_first_batch_and_test_restart(qtbot):
     assert page.busy is True
     assert page.stop_button.isHidden() is False
     qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+
+
+# ---------------------------------------------------------------------------
+# A phone that restarted but is still locked
+# ---------------------------------------------------------------------------
+
+
+def test_unlock_line_is_shown_while_the_phone_restarts(qtbot):
+    cli = FakeCommonCli()
+    window = common_window(qtbot, cli, count=7)
+    page = window.apply_page
+    page._on_progress(ApplyProgress(1, 2, ("com.common.p1",), (), "restarting"))
+    assert page.unlock_label.isHidden() is False
+    assert page.unlock_label.text() == "Desbloquea el móvil con tu PIN, patrón o contraseña."
+    assert Translator("en").tr("apply.restarting_unlock") == (
+        "Unlock the phone with your PIN, pattern or password."
+    )
+
+
+def test_locked_test_restart_then_unlocked_goes_to_the_restart_check(qtbot):
+    cli = FakeCommonCli(status="locked")
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+
+    page = window.apply_page
+    assert window.current_page_name == "apply"
+    assert page.unlock_label.isHidden() is True
+    assert "sigue bloqueado" in page.error_label.text()
+    assert "No se desactivará ninguna app más." not in page.error_label.text()
+    assert page.reconnect_button.isHidden() is False
+    assert page.reconnect_button.text() == "Ya lo he desbloqueado"
+    assert page.connect_again_button.isHidden() is True
+    assert page.undo_button.isHidden() is False  # the stop path keeps Undo
+    assert len(cli.disable_calls) == 1
+
+    # Still locked: the read-only check fails and the round stays stopped.
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: cli.probe_calls == 1, timeout=5000)
+    qtbot.waitUntil(lambda: not page.busy and not page.reconnect_busy, timeout=5000)
+    assert window.current_page_name == "apply"
+    assert "sigue bloqueado" in page.error_label.text()
+    assert page.undo_button.isHidden() is False
+    assert cli.reboot_calls == 1
+
+    cli.phone_locked = False
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    assert len(cli.disable_calls) == 1
+    assert cli.reboot_calls == 1  # never restarted again
+    assert window.context.write_lock.busy is False
+
+    cli.status = "ok"
+    window.restart_check_page.all_good_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+    assert len(cli.disable_calls) == 2
+    assert window.done_page.count_label.text() == "Apps desactivadas ahora: 7"
+
+
+def test_locked_final_restart_then_unlocked_is_done(qtbot):
+    cli = FakeCommonCli()
+    cli.later_statuses = ["locked"]
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
+    window.restart_check_page.all_good_button.click()
+    qtbot.waitUntil(lambda: window.apply_page.restart_failed, timeout=5000)
+    qtbot.waitUntil(lambda: not window.apply_page.busy, timeout=5000)
+
+    page = window.apply_page
+    assert "sigue bloqueado" in page.error_label.text()
+    assert "la app termina la ronda" in page.error_label.text()
+    cli.phone_locked = False
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: window.current_page_name == "done", timeout=5000)
+    assert cli.reboot_calls == 2
+    assert window.context.session.state is SessionState.DONE
+
+
+def test_locked_with_another_phone_never_continues(qtbot):
+    cli = FakeCommonCli(status="locked")
+    window = common_window(qtbot, cli, count=7)
+    start_round(qtbot, window)
+    page = window.apply_page
+    cli.phone_locked = False
+    cli.probe_result = probe(model="Galaxy A15", build="UP1A.231005.007")
+    page.reconnect_button.click()
+    qtbot.waitUntil(lambda: cli.probe_calls == 1, timeout=5000)
+    qtbot.waitUntil(lambda: not page.reconnect_busy, timeout=5000)
+    assert window.current_page_name == "apply"
+    assert page.restart_failed is True
+    assert "sigue sin ser el móvil" in page.status_label.text()
+    assert cli.reboot_calls == 1
+    assert len(cli.disable_calls) == 1

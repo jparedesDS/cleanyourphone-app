@@ -12,7 +12,9 @@ from cleanyourphone_app.domain.apply import (
     ApplyProgress,
     ApplyResult,
     CommonRound,
+    RESUMABLE_RESTART,
     ads_batches,
+    phone_unlocked,
 )
 from cleanyourphone_app.domain.models import (
     PlanData,
@@ -1381,3 +1383,90 @@ def test_common_stop_between_batches_sends_nothing_more():
     assert result.completed is False
     assert result.failed_batch is None
     assert result.disabled_now == common_selection(5)
+
+
+class LockedCli(FakeCommonCli):
+    """The phone stays locked after a ``locked`` restart until ``locked`` is cleared."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.locked = False
+
+    def reboot_wait(self, timeout: int = 180) -> RebootResult:
+        result = super().reboot_wait(timeout)
+        self.locked = result.status == "locked"
+        return result
+
+    def verify(self) -> dict:
+        if self.locked:
+            return {"checks": [{"check": "SMS", "status": "WARN", "detail": "cannot read"}]}
+        return super().verify()
+
+
+def test_locked_status_is_known_and_resumable():
+    assert RebootResult.from_dict({"status": "locked", "message": "m"}).status == "locked"
+    assert "locked" in RESUMABLE_RESTART
+    cli = LockedCli(status="locked")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+
+    result = round_.first()
+
+    assert result.restart_status == "locked"
+    assert result.restart_message == "cli says locked"
+    assert result.disabled_unknown is False  # a locked phone is still read over adb
+    assert result.disabled_now == common_selection(5)
+    assert cli.disable_calls == [common_selection(5)]
+    assert round_.can_resume is True and round_.can_continue is False
+
+
+def test_locked_test_restart_stays_stopped_until_unlocked():
+    cli = LockedCli(status="locked")
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(12))
+    round_.first()
+
+    again = round_.resume()  # still locked: nothing continues
+
+    assert again.restart_status == "locked"
+    assert again.awaiting_restart_check is False
+    assert round_.can_resume is True and round_.can_continue is False
+    assert cli.reboot_calls == 1
+
+    cli.locked = False
+    result = round_.resume()
+
+    assert result.awaiting_restart_check is True
+    assert result.restart_status == "ok"
+    assert round_.can_resume is False and round_.can_continue is True
+    assert cli.reboot_calls == 1  # the restart is not repeated
+    cli.status = "ok"
+    assert round_.rest().completed is True
+
+
+def test_locked_final_restart_resumes_as_complete_once_unlocked():
+    cli = LockedCli()
+    round_ = CommonRound(ApplyController(cli, backup=BACKUP), common_selection(8))
+    round_.first()
+    cli.status = "locked"
+    stopped = round_.rest()
+    assert stopped.restart_status == "locked" and stopped.final_restart is True
+
+    still = round_.resume()
+    assert still.completed is False and still.final_restart is True
+    assert still.restart_status == "locked"
+
+    cli.locked = False
+    done = round_.resume()
+    assert done.completed is True and done.final_restart is True
+    assert done.restart_status == "ok"
+    assert cli.reboot_calls == 2
+
+
+def test_phone_unlocked_rule():
+    def sms(status):
+        return {"checks": [{"check": "SMS", "status": status, "detail": ""}]}
+
+    assert phone_unlocked(sms("PASS")) is True
+    assert phone_unlocked(sms("WARN")) is False
+    assert phone_unlocked({"checks": [{"check": "Emergency role", "status": "WARN"}]}) is True
+    assert phone_unlocked({"checks": [{"check": "Home", "status": "FAIL"}]}) is False
+    assert phone_unlocked({}) is False

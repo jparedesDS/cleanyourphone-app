@@ -719,6 +719,7 @@ REBOOT_STATUSES = (
     "wifi_dropped",
     "timeout",
     "different_phone",  # CLI 0.6.0: another adb.device_key came back
+    "locked",  # CLI 0.6.0: restarted, but not unlocked within --unlock-timeout
 )
 
 

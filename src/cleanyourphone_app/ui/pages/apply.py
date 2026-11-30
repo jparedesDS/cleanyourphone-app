@@ -205,6 +205,14 @@ class ApplyPage(Page):
         self.status_label.setProperty("role", "muted")
         self.status_label.setWordWrap(True)
 
+        # Shown while the CLI waits for the first unlock (its own request goes
+        # to stderr under --json, so the app says it itself).
+        self.unlock_label = QLabel(self)
+        self.unlock_label.setObjectName("apply_unlock_label")
+        self.unlock_label.setProperty("role", "warning")
+        self.unlock_label.setWordWrap(True)
+        self.unlock_label.hide()
+
         self.packages_caption = QLabel(self)
         self.packages_caption.setProperty("role", "muted")
 
@@ -297,6 +305,7 @@ class ApplyPage(Page):
         layout.addWidget(self.batch_label)
         layout.addWidget(self.progress_bar)
         layout.addWidget(self.status_label)
+        layout.addWidget(self.unlock_label)
         layout.addWidget(self.packages_caption)
         layout.addWidget(self.package_list, 1)
         layout.addWidget(self.empty_label)
@@ -602,7 +611,13 @@ class ApplyPage(Page):
             else "apply.restart_stopped"
         )
         text = f"{self.tr(key)} {self.tr(stopped)}"
-        if self._can_resume:
+        if self._can_resume and reason == "locked":
+            text = f"{self.tr(key)} " + self.tr(
+                "apply.restart_locked_final_resume"
+                if self._restart_final
+                else "apply.restart_locked_resume"
+            )
+        elif self._can_resume:
             if self._restart_final:
                 text = f"{text} {self.tr('apply.restart_final_resume')}"
             else:
@@ -770,6 +785,9 @@ class ApplyPage(Page):
             self._set_status("apply.stopping")
         elif progress.phase == "restarting":
             self._set_status("apply.restarting")
+            self.unlock_label.setText(self.tr("apply.restarting_unlock"))
+            self.unlock_label.setAccessibleName(self.unlock_label.text())
+            self.unlock_label.show()
 
     # ------------------------------------------------------------------ state
 
@@ -850,6 +868,8 @@ class ApplyPage(Page):
             self.context.write_lock.acquire(self)
         else:
             self.context.write_lock.release(self)
+        if not busy:
+            self.unlock_label.hide()
         if busy:
             self._clear_error()
             self.remaining_label.hide()
@@ -874,17 +894,24 @@ class ApplyPage(Page):
         if result is None or result.completed or result.awaiting_restart_check:
             return False
         if self._restart_reason is not None:
-            return self._reconnected
+            # A locked phone is the same phone (the CLI checked its key).
+            return self._reconnected or self._restart_reason == "locked"
         return True
 
     def _update_actions(self) -> None:
         restart_failed = self._restart_reason is not None
-        lost = restart_failed and not self._reconnected
-        self.reconnect_button.setVisible(lost and not self._busy)
+        locked = self._restart_reason == "locked"
+        lost = restart_failed and not self._reconnected and not locked
+        self.reconnect_button.setText(
+            self.tr("apply.unlocked" if locked else "apply.reconnect")
+        )
+        self.reconnect_button.setVisible((lost or locked) and not self._busy)
         self.reconnect_button.setEnabled(not self._reconnecting)
         self.connect_again_button.setVisible(lost and not self._busy)
         self.connect_again_button.setEnabled(not self._reconnecting)
-        self.undo_later_label.setVisible(restart_failed and not self._busy)
+        self.undo_later_label.setVisible(
+            restart_failed and not locked and not self._busy
+        )
         if restart_failed:
             self.undo_button.setVisible(self._undo_offered() and not self._busy)
         can_start = (
@@ -984,6 +1011,7 @@ class ApplyPage(Page):
         self.reconnect_button.hide()
         self.connect_again_button.hide()
         self.undo_later_label.hide()
+        self.unlock_label.hide()
         self.stop_button.hide()
         self.status_label.clear()
         self.package_list.clear()
@@ -1006,7 +1034,11 @@ class ApplyPage(Page):
         )
         self.stop_button.setText(self.tr("apply.stop_after_batch"))
         self.undo_button.setText(self.tr("apply.undo_all"))
-        self.reconnect_button.setText(self.tr("apply.reconnect"))
+        self.reconnect_button.setText(
+            self.tr("apply.unlocked" if self._restart_reason == "locked" else "apply.reconnect")
+        )
+        if self.unlock_label.isVisibleTo(self):
+            self.unlock_label.setText(self.tr("apply.restarting_unlock"))
         self.connect_again_button.setText(self.tr("apply.connect_again"))
         self.undo_later_label.setText(self.tr("apply.undo_later"))
         self.stopping_label.setText(self.tr("apply.stopping"))
