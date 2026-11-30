@@ -231,5 +231,5 @@ MIT. Ver [LICENSE](LICENSE). Los avisos de terceros están en
 ---
 
 <div align="center">
-  <sub>Creado y mantenido por <a href="https://github.com/jparedesDS">jparedesDS</a> · <a href="https://huggingface.co/jparedesDS">Hugging Face</a> · <a href="https://jparedesds.com/">jparedesds.com</a></sub>
+  <sub>Creado y mantenido por <a href="https://jparedesds.com/">jparedesDS.com</a> · <a href="https://huggingface.co/jparedesDS">Hugging Face</a> · <a href="https://github.com/jparedesDS">GitHub</a></sub>
 </div>
