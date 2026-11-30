@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -48,7 +49,12 @@ from cleanyourphone_app.domain.apply import (
     UndoResult,
 )
 from cleanyourphone_app.domain.models import ImportPlan
+from cleanyourphone_app.domain.restore_preview import (
+    RestorePreview,
+    parse_restore_preview,
+)
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.apply import remaining_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.workers import BackgroundCall
@@ -114,6 +120,8 @@ class DonePage(Page):
         self._undo_done = False
         self._undo_status_key = "done.undone"
         self.summary: ApplySummary | None = None
+        # What the last ``restore --dry-run`` said undo would turn back on.
+        self._preview: RestorePreview | None = None
 
         self._call = BackgroundCall(self)
         self._call.succeeded.connect(self._worker_succeeded)
@@ -148,7 +156,21 @@ class DonePage(Page):
     # ------------------------------------------------------------------ build
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        # The page body scrolls instead of squashing its labels, cards and
+        # the undo confirmation when the window is short.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.scroll = QScrollArea(self)
+        self.scroll.setObjectName("done_scroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.content = QWidget(self.scroll)
+        self.content.setObjectName("done_content")
+        layout = QVBoxLayout(self.content)
         layout.setContentsMargins(52, 44, 52, 44)
         layout.setSpacing(12)
 
@@ -324,7 +346,7 @@ class DonePage(Page):
 
         self.dry_run_output = QLabel(self.confirm_panel)
         self.dry_run_output.setObjectName("done_dry_run_output")
-        self.dry_run_output.setProperty("role", "package-id")
+        self.dry_run_output.setProperty("role", "body")
         self.dry_run_output.setWordWrap(True)
         self.dry_run_output.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
@@ -452,6 +474,8 @@ class DonePage(Page):
         layout.addLayout(more)
         layout.addWidget(self.file_status_label)
         layout.addStretch(1)
+        self.scroll.setWidget(self.content)
+        outer.addWidget(self.scroll)
 
     # ---------------------------------------------------------------- summary
 
@@ -470,7 +494,8 @@ class DonePage(Page):
         self._clear_error()
         self.confirm_panel.hide()
         self.fallback_panel.hide()
-        self.dry_run_output.clear()
+        self._preview = None
+        set_text(self.dry_run_output, "")
         self._render_summary()
         self._update_actions()
 
@@ -482,7 +507,8 @@ class DonePage(Page):
         result = summary.result
         ads = summary.path == "ads"
         common = summary.path == "common"
-        self.body_label.setText(
+        set_text(
+            self.body_label,
             self.tr("done.body_manual_only" if summary.manual_only else "done.body")
         )
         if summary.manual_only:
@@ -519,11 +545,12 @@ class DonePage(Page):
             already = len(result.already_disabled) + len(result.already_silenced)
             if already:
                 text += " " + self.tr("done.already_off", count=already)
-            self.count_label.setText(text)
+            set_text(self.count_label, text)
         elif common:
-            self.count_label.setText(self._common_count_text(summary))
+            set_text(self.count_label, self._common_count_text(summary))
         else:
-            self.count_label.setText(
+            set_text(
+                self.count_label,
                 self.tr("done.count", count=len(summary.applied))
             )
         self.count_label.show()
@@ -685,7 +712,7 @@ class DonePage(Page):
             self._hide_ads()
             return
 
-        self.ads_caveat_label.setText(self.tr("ads.caveat"))
+        set_text(self.ads_caveat_label, self.tr("ads.caveat"))
         self.ads_caveat_label.show()
 
         error = result.ads_error
@@ -715,7 +742,7 @@ class DonePage(Page):
             text = self.tr("done.ads_unconfirmed")
             role = "muted"
 
-        self.ads_label.setText(text)
+        set_text(self.ads_label, text)
         self._set_ads_role(role)
         self.ads_label.show()
 
@@ -735,8 +762,8 @@ class DonePage(Page):
         """Show local before/after values; never turn a failed measure into data."""
         if result.bench_error:
             self.bench_card.show()
-            self.bench_title_label.setText(self.tr("done.bench_title"))
-            self.bench_error_label.setText(self.tr("done.bench_failed"))
+            set_text(self.bench_title_label, self.tr("done.bench_title"))
+            set_text(self.bench_error_label, self.tr("done.bench_failed"))
             self.bench_error_label.show()
             for label in (
                 self.bench_ram_label,
@@ -768,20 +795,22 @@ class DonePage(Page):
         )
 
         self.bench_card.show()
-        self.bench_title_label.setText(self.tr("done.bench_title"))
-        self.bench_ram_label.setText(
+        set_text(self.bench_title_label, self.tr("done.bench_title"))
+        set_text(
+            self.bench_ram_label,
             self.tr("done.bench_ram", value=pair("ram_available_mb"))
         )
-        self.bench_packages_label.setText(
+        set_text(self.bench_packages_label, 
             self.tr("done.bench_packages", value=pair("packages_enabled"))
         )
-        self.bench_processes_label.setText(
+        set_text(self.bench_processes_label, 
             self.tr("done.bench_processes", value=pair("processes"))
         )
-        self.bench_dns_label.setText(
+        set_text(
+            self.bench_dns_label,
             self.tr("done.bench_dns", value=dns_value)
         )
-        self.bench_caveat_label.setText(self.tr("done.bench_caveat"))
+        set_text(self.bench_caveat_label, self.tr("done.bench_caveat"))
         self.bench_error_label.hide()
         for label in (
             self.bench_ram_label,
@@ -853,7 +882,8 @@ class DonePage(Page):
 
     def _cancel_undo(self) -> None:
         self.confirm_panel.hide()
-        self.dry_run_output.clear()
+        self._preview = None
+        set_text(self.dry_run_output, "")
         self._clear_error()
 
     def _start_fallback(self) -> None:
@@ -883,13 +913,36 @@ class DonePage(Page):
             self._show_error("done.dry_run_failed")
             self._show_fallback()
             return
-        text = str(getattr(payload, "stdout", "") or "").strip()
-        if not text:
-            text = str(getattr(payload, "stderr", "") or "").strip()
-        self.dry_run_output.setText(text or self.tr("done.undo_dry_run_empty"))
+        # The CLI's English lines are read, never shown: the summary is the
+        # app's own words with app names (the id when no name is known).
+        self._preview = parse_restore_preview(
+            str(getattr(payload, "stdout", "") or "")
+        )
+        self._render_preview()
         self.dry_run_output.show()
         self.confirm_panel.show()
         self._clear_error()
+
+    def preview_text(self, preview: RestorePreview) -> str:
+        """The undo summary in the current language, one line per kind."""
+        names = self.context.package_names
+
+        def listed(packages: tuple[str, ...]) -> str:
+            return ", ".join(names.name_for(package) or package for package in packages)
+
+        lines = []
+        if preview.enable:
+            lines.append(self.tr("done.undo_will_enable", names=listed(preview.enable)))
+        if preview.unsilence:
+            lines.append(
+                self.tr("done.undo_will_unsilence", names=listed(preview.unsilence))
+            )
+        return "\n".join(lines) or self.tr("done.undo_dry_run_empty")
+
+    def _render_preview(self) -> None:
+        if self._preview is None:
+            return
+        set_text(self.dry_run_output, self.preview_text(self._preview))
 
     def _undo_succeeded(self, payload: object) -> None:
         if not isinstance(payload, UndoResult):
@@ -964,7 +1017,8 @@ class DonePage(Page):
         if not self._search_note:
             self.search_note_label.hide()
             return
-        self.search_note_label.setText(
+        set_text(
+            self.search_note_label,
             self.tr("done.found_by_search", name=self._search_note)
         )
         self.search_note_label.setAccessibleName(self.search_note_label.text())
@@ -1061,7 +1115,7 @@ class DonePage(Page):
     def _set_file_status(self, key: str | None) -> None:
         self._file_key = key
         if key is None:
-            self.file_status_label.clear()
+            set_text(self.file_status_label, "")
             self.file_status_label.hide()
             return
         role = "error" if key.endswith("_failed") else "success"
@@ -1069,7 +1123,7 @@ class DonePage(Page):
             self.file_status_label.setProperty("role", role)
             self.file_status_label.style().unpolish(self.file_status_label)
             self.file_status_label.style().polish(self.file_status_label)
-        self.file_status_label.setText(self.tr(key, path=self._file_path))
+        set_text(self.file_status_label, self.tr(key, path=self._file_path))
         self.file_status_label.setAccessibleName(self.file_status_label.text())
         self.file_status_label.show()
 
@@ -1077,7 +1131,7 @@ class DonePage(Page):
 
     def _show_fallback(self) -> None:
         self.fallback_warning_label.setText(self.tr("done.fallback_warning"))
-        self.fallback_button.setText(self.tr("done.restore_from_backup"))
+        set_text(self.fallback_button, self.tr("done.restore_from_backup"))
         self.fallback_panel.show()
 
     def _show_error(self, key: str) -> None:
@@ -1136,7 +1190,7 @@ class DonePage(Page):
         )
         self.export_button.setEnabled(not file_busy)
         self.import_button.setEnabled(not file_busy and not self._busy)
-        self.wait_label.setText(self.tr("common.wait_phone"))
+        set_text(self.wait_label, self.tr("common.wait_phone"))
         self.wait_label.setAccessibleName(self.wait_label.text())
         self.wait_label.setVisible(elsewhere)
 
@@ -1164,7 +1218,8 @@ class DonePage(Page):
         self._clear_error()
         self.confirm_panel.hide()
         self.fallback_panel.hide()
-        self.dry_run_output.clear()
+        self._preview = None
+        set_text(self.dry_run_output, "")
         self.remaining_caption.hide()
         self.remaining_label.hide()
         self.status_label.hide()
@@ -1172,12 +1227,12 @@ class DonePage(Page):
         self._hide_ads()
         self._hide_bench()
         self.manual_card.hide()
-        self.body_label.setText(self.tr("done.body"))
+        set_text(self.body_label, self.tr("done.body"))
         self.verified_label.hide()
         self.backup_caption.hide()
         self.backup_label.clear()
         self.backup_label.hide()
-        self.count_label.clear()
+        set_text(self.count_label, "")
         self.undo_button.hide()
 
     # ------------------------------------------------------------ translation
@@ -1199,6 +1254,7 @@ class DonePage(Page):
         self.confirm_title_label.setText(self.tr("done.undo_title"))
         self.confirm_body_label.setText(self.tr("done.undo_body"))
         self.dry_run_caption.setText(self.tr("done.undo_dry_run"))
+        self._render_preview()
         self.confirm_button.setText(self.tr("done.undo_confirm"))
         self.cancel_button.setText(self.tr("common.cancel"))
         self.fallback_warning_label.setText(self.tr("done.fallback_warning"))

@@ -27,6 +27,7 @@ from cleanyourphone_app.domain.feedback import (
     validate_feedback,
 )
 from cleanyourphone_app.services.feedback import FeedbackError, send_feedback
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.workers import BackgroundCall
 from cleanyourphone_app.version import __version__
 
@@ -238,7 +239,8 @@ class FeedbackDialog(QDialog):
             self.send_button,
         ):
             widget.setEnabled(not busy)
-        self.send_button.setText(
+        set_text(
+            self.send_button,
             self.tr("feedback.sending" if busy else "feedback.send")
         )
 

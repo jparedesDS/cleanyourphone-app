@@ -37,6 +37,7 @@ from cleanyourphone_app.domain.models import CommonData, CommonRow
 from cleanyourphone_app.domain.session import SessionError, Transport
 from cleanyourphone_app.services.cli import CliRefused
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.workers import BackgroundCall
 
@@ -421,7 +422,7 @@ class CommonReviewPage(Page):
     def _update_selection_state(self) -> None:
         count = len(self.selected_packages())
         key = "common_review.apply_one" if count == 1 else "common_review.apply_n"
-        self.apply_button.setText(self.tr(key, count=count))
+        set_text(self.apply_button, self.tr(key, count=count))
         self.apply_button.setAccessibleName(self.apply_button.text())
         self.apply_button.setEnabled(
             self.data is not None and count > 0 and not self._busy

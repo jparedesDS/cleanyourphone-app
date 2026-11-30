@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -45,6 +46,7 @@ from cleanyourphone_app.domain.models import Hint, ProbeData
 from cleanyourphone_app.domain.session import SessionError, Transport
 from cleanyourphone_app.domain.support import SupportedDecision, decide_support
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.pages.blocked import SAFETY_DOCS_URL
 from cleanyourphone_app.ui.workers import BackgroundCall
@@ -94,7 +96,21 @@ class CheckPage(Page):
     # ------------------------------------------------------------------ build
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        # The page body scrolls instead of squashing its labels and cards
+        # when the window is short (Spanish text, display scaling).
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.scroll = QScrollArea(self)
+        self.scroll.setObjectName("check_scroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.content = QWidget(self.scroll)
+        self.content.setObjectName("check_content")
+        layout = QVBoxLayout(self.content)
         layout.setContentsMargins(52, 44, 52, 44)
         layout.setSpacing(14)
 
@@ -295,6 +311,8 @@ class CheckPage(Page):
         layout.addWidget(self.error_label)
         layout.addLayout(actions)
         layout.addStretch(1)
+        self.scroll.setWidget(self.content)
+        outer.addWidget(self.scroll)
 
         self._update_continue_enabled()
 
@@ -402,7 +420,7 @@ class CheckPage(Page):
         self.common_card.hide()
         self.or_profile_label.hide()
         self.hints_card.hide()
-        self.continue_button.setText(self.tr("check.continue"))
+        set_text(self.continue_button, self.tr("check.continue"))
         for label in (
             self.model_label,
             self.android_label,
@@ -586,7 +604,8 @@ class CheckPage(Page):
     ) -> None:
         self._verification = "documented" if documented else "device"
         self.documented_label.setVisible(documented)
-        self.continue_button.setText(
+        set_text(
+            self.continue_button,
             self.tr(
                 "check.continue_documented" if documented else "check.continue"
             )
@@ -688,7 +707,7 @@ class CheckPage(Page):
             label.deleteLater()
         self.hint_labels = []
         hints = tuple(self.context.session.hints)
-        self.hints_title_label.setText(self.tr("check.hints_title"))
+        set_text(self.hints_title_label, self.tr("check.hints_title"))
         self.hints_title_label.setAccessibleName(self.hints_title_label.text())
         for index, hint in enumerate(hints):
             label = QLabel(f"• {self.hint_text(hint)}", self.hints_card)

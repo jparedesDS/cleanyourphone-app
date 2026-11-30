@@ -859,3 +859,81 @@ def test_android_5_text_in_spanish(qtbot):
     assert page.reason_label.text().startswith("Android 5: ")
     assert "informe" in page.reason_label.text()
     assert page.report_button.text() == "Ver informe"
+
+
+# ---------------------------------------------------------------------------
+# Layout: a short window scrolls, it never squashes
+# ---------------------------------------------------------------------------
+
+QWIDGETSIZE_MAX = 16777215
+
+
+def assert_natural_heights(page) -> None:
+    """Every visible label, card and button is at least as tall as it needs."""
+    from PySide6.QtWidgets import QAbstractButton, QFrame, QLabel
+
+    for label in page.findChildren(QLabel):
+        if not label.isVisibleTo(page):
+            continue
+        assert label.maximumHeight() == QWIDGETSIZE_MAX, label.objectName()
+        needed = (
+            label.heightForWidth(label.width())
+            if label.wordWrap()
+            else label.sizeHint().height()
+        )
+        assert label.height() >= needed, (label.objectName(), label.text())
+    for widget in page.findChildren(QAbstractButton) + page.findChildren(QFrame):
+        if isinstance(widget, QLabel) or not widget.isVisibleTo(page):
+            continue
+        if widget.layout() is not None and widget.layout().hasHeightForWidth():
+            needed = widget.layout().totalHeightForWidth(widget.width())
+        else:
+            needed = widget.minimumSizeHint().height()
+        assert widget.height() >= needed, widget.objectName()
+
+
+def short_check_page(qtbot, fake_cli) -> CheckPage:
+    from PySide6.QtWidgets import QWidget
+
+    fake_cli.probe_result = probe(sdk=24, android="7.0")
+    page = CheckPage(wave_b_context(fake_cli, "es"), fake_cli)
+    # Like the window's page stack: the page gets the space there is, even
+    # below its layout's minimum (a top-level page would grow instead).
+    host = QWidget()
+    qtbot.addWidget(host)
+    host.resize(980, 480)
+    page.setParent(host)
+    page.setGeometry(0, 0, 980, 480)
+    page.host = host  # keep the host alive as long as the page
+    host.show()
+    run_check(qtbot, page)
+    qtbot.waitUntil(lambda: page.common_card.isVisibleTo(page), timeout=3000)
+    qtbot.wait(50)
+    return page
+
+
+def test_check_page_body_scrolls_in_a_short_window(qtbot, fake_cli):
+    from PySide6.QtWidgets import QScrollArea
+
+    page = short_check_page(qtbot, fake_cli)
+
+    assert isinstance(page.scroll, QScrollArea)
+    assert page.scroll.widgetResizable() is True
+    assert page.scroll.widget() is page.content
+    for widget in (
+        page.title_label,
+        page.details,
+        page.untested_label,
+        page.ack_box,
+        page.ads_card,
+        page.common_card,
+        page.continue_button,
+        page.retry_button,
+    ):
+        assert page.content.isAncestorOf(widget)
+    qtbot.waitUntil(lambda: page.scroll.verticalScrollBar().maximum() > 0, timeout=3000)
+
+
+def test_check_page_never_squashes_labels_or_cards(qtbot, fake_cli):
+    page = short_check_page(qtbot, fake_cli)
+    assert_natural_heights(page)

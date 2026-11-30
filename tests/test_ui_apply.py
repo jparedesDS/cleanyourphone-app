@@ -914,7 +914,9 @@ def test_undo_asks_for_confirmation_and_shows_the_dry_run_summary(qtbot):
 
     assert controller.preview_calls == 1
     assert controller.undo_calls == 0
-    assert "WOULD ENABLE com.example.disabled" in page.dry_run_output.text()
+    assert page.dry_run_output.text() == (
+        "Se volverán a activar estas apps: com.example.disabled."
+    )
     assert page.dry_run_output.isVisibleTo(page) is True
     assert "sesiones anteriores" in page.confirm_body_label.text()
 

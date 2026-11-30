@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from cleanyourphone_app.domain.models import ImportPlan, ImportRow
 from cleanyourphone_app.domain.session import SessionError
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 
 if TYPE_CHECKING:
@@ -353,19 +354,19 @@ class ImportReviewPage(Page):
     def _update_state(self) -> None:
         count = self.selected_count
         key = "import_review.apply_one" if count == 1 else "import_review.apply_n"
-        self.apply_button.setText(self.tr(key, count=count))
+        set_text(self.apply_button, self.tr(key, count=count))
         self.apply_button.setAccessibleName(self.apply_button.text())
         self.apply_button.setEnabled(count > 0)
 
     def _show_error(self, key: str) -> None:
         self._error_key = key
-        self.error_label.setText(self.tr(key))
+        set_text(self.error_label, self.tr(key))
         self.error_label.setAccessibleName(self.error_label.text())
         self.error_label.show()
 
     def _clear_error(self) -> None:
         self._error_key = None
-        self.error_label.clear()
+        set_text(self.error_label, "")
         self.error_label.hide()
 
     # ------------------------------------------------------------ translation

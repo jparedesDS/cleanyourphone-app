@@ -906,3 +906,10 @@ def test_locked_uses_the_cli_unlocked_signal_over_verify(qtbot):
     page.reconnect_button.click()
     qtbot.waitUntil(lambda: window.current_page_name == "restart_check", timeout=5000)
     assert cli.reboot_calls == 1
+
+
+def test_apply_body_accessible_name_follows_the_common_text(qtbot):
+    window = common_window(qtbot, FakeCommonCli(), count=3)
+    page = window.apply_page
+    assert "se reinicia" in page.body_label.text()
+    assert page.body_label.accessibleName() == page.body_label.text()

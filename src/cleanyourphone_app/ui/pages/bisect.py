@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 from cleanyourphone_app.domain.models import AdsData, BisectItem, BisectState
 from cleanyourphone_app.services.cli import CliRefused
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.workers import BackgroundCall
 
@@ -570,15 +571,17 @@ class BisectPage(Page):
         ):
             label.setAccessibleName(label.text())
 
-        self.retry_button.setText(
+        set_text(
+
+            self.retry_button,
             self.tr("bisect.restore" if self._restore_failed else "common.retry")
         )
         self.retry_button.setAccessibleName(self.retry_button.text())
-        self.busy_label.setText(self.tr("bisect.busy"))
+        set_text(self.busy_label, self.tr("bisect.busy"))
         self.busy_label.setAccessibleName(self.busy_label.text())
         self.busy_label.setVisible(busy)
         elsewhere = self.phone_busy_elsewhere()
-        self.wait_label.setText(self.tr("common.wait_phone"))
+        set_text(self.wait_label, self.tr("common.wait_phone"))
         self.wait_label.setAccessibleName(self.wait_label.text())
         self.wait_label.setVisible(elsewhere and screen not in ("loading",))
         writes = not busy and not elsewhere

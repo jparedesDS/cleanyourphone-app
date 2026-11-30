@@ -33,6 +33,7 @@ from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.domain.support import SKILL_URL
 from cleanyourphone_app.i18n.packages import PackageCatalog
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.widgets.package_row import PackageRow
 from cleanyourphone_app.ui.workers import BackgroundCall
@@ -456,7 +457,8 @@ class ReviewPage(Page):
 
     def _set_blocked_visible(self, visible: bool) -> None:
         self.blocked_container.setVisible(visible)
-        self.blocked_button.setText(
+        set_text(
+            self.blocked_button,
             self.tr("review.hide_blocked" if visible else "review.show_blocked")
         )
 
@@ -668,7 +670,7 @@ class ReviewPage(Page):
 
     def _update_selection_state(self) -> None:
         count = self.selected_count
-        self.continue_button.setText(self.tr("review.disable_n", count=count))
+        set_text(self.continue_button, self.tr("review.disable_n", count=count))
         acknowledged = not self._documented or self.documented_ack.isChecked()
         self.continue_button.setEnabled(
             self.model is not None and count > 0 and not self._busy and acknowledged
@@ -693,7 +695,7 @@ class ReviewPage(Page):
         self._busy = busy
         if busy:
             self._clear_error()
-            self.busy_label.setText(self.tr("review.loading"))
+            set_text(self.busy_label, self.tr("review.loading"))
             self.busy_label.show()
         else:
             self.busy_label.hide()

@@ -933,3 +933,95 @@ def test_apply_list_and_done_remaining_show_app_names(qtbot):
     done.show_summary(ApplySummary(result=result, applied=("com.ads.d0",),
                                    selected=("com.ads.d0",), path="ads"))
     assert "Anuncios Cero (com.ads.d0)" in done.remaining_label.text()
+
+
+# ---------------------------------------------------------------------------
+# Undo confirmation: scrolls instead of clipping, summary in the app's words
+# ---------------------------------------------------------------------------
+
+DRY_RUN = (
+    "SKIP com.on: not disabled\n"
+    "WOULD UNSILENCE com.news.app\n"
+    "WOULD ENABLE com.amazon.mShop.android.shopping\n"
+    "WOULD ENABLE com.example.unknown\n"
+    "Dry run. Nothing changed.\n"
+)
+
+
+def undo_preview_page(qtbot, language: str = "es", stdout: str = DRY_RUN, size=None):
+    from PySide6.QtWidgets import QWidget
+    from test_ui_apply import FakeUndoController, make_summary, review_context
+
+    context = review_context(translator=Translator(language))
+    context.package_names.remember("com.amazon.mShop.android.shopping", "Amazon Compras")
+    context.package_names.remember("com.news.app", "Noticias")
+    controller = FakeUndoController(
+        preview_result=CliResult(("restore", "--dry-run"), 0, stdout, "")
+    )
+    page = DonePage(context, controller=controller)
+    page.show_summary(make_summary())
+    if size is None:
+        qtbot.addWidget(page)
+        page.show()
+    else:
+        # Like the window's page stack: the page gets the space there is.
+        host = QWidget()
+        qtbot.addWidget(host)
+        host.resize(*size)
+        page.setParent(host)
+        page.setGeometry(0, 0, *size)
+        page.host = host
+        host.show()
+    page.undo_button.click()
+    qtbot.waitUntil(
+        lambda: page.confirm_panel.isVisibleTo(page) and not page.busy, timeout=3000
+    )
+    return page, controller
+
+
+def test_undo_summary_names_the_apps_in_spanish_never_the_cli_text(qtbot):
+    page, controller = undo_preview_page(qtbot)
+
+    text = page.dry_run_output.text()
+    assert text == (
+        "Se volverán a activar estas apps: Amazon Compras, com.example.unknown.\n"
+        "Estas apps volverán a mostrar notificaciones: Noticias."
+    )
+    for english in ("WOULD", "SKIP", "Dry run", "Nothing changed"):
+        assert english not in text
+    assert page.dry_run_output.accessibleName() == text
+    # Showing the summary changed nothing; only the confirm button undoes.
+    assert controller.undo_calls == 0
+
+
+def test_undo_summary_in_english_and_after_a_language_switch(qtbot):
+    page, _ = undo_preview_page(qtbot, "en")
+    assert page.dry_run_output.text() == (
+        "These apps will be turned back on: Amazon Compras, com.example.unknown.\n"
+        "These apps will get their notifications back: Noticias."
+    )
+
+    page.context.translator.set_language("es")
+    page.retranslate()
+    assert page.dry_run_output.text().startswith("Se volverán a activar estas apps:")
+
+
+def test_undo_summary_with_nothing_to_turn_back_on(qtbot):
+    page, _ = undo_preview_page(
+        qtbot, stdout="Nothing to restore: no package was disabled by this tool.\n"
+    )
+    assert page.dry_run_output.text() == "No hay ninguna app que volver a activar."
+
+
+def test_done_page_scrolls_and_the_undo_card_is_never_clipped(qtbot):
+    from PySide6.QtWidgets import QScrollArea
+    from test_ui_check import assert_natural_heights
+
+    page, _ = undo_preview_page(qtbot, size=(980, 480))
+    qtbot.wait(50)
+
+    assert isinstance(page.scroll, QScrollArea)
+    assert page.scroll.widget() is page.content
+    assert page.content.isAncestorOf(page.confirm_panel)
+    assert page.scroll.verticalScrollBar().maximum() > 0
+    assert_natural_heights(page)

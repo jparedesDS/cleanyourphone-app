@@ -43,6 +43,7 @@ from cleanyourphone_app.domain.apply import ApplyResult, ApplySummary
 from cleanyourphone_app.domain.models import AdsData, AdsRow
 from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.workers import BackgroundCall
 
@@ -652,7 +653,7 @@ class AdsReviewPage(Page):
     def _update_selection_state(self) -> None:
         count = self.selected_count
         key = "ads_review.apply_one" if count == 1 else "ads_review.apply_n"
-        self.apply_button.setText(self.tr(key, count=count))
+        set_text(self.apply_button, self.tr(key, count=count))
         self.apply_button.setAccessibleName(self.apply_button.text())
         opening = self._open_call.active
         manual_only = self.manual_only and not self._busy

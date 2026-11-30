@@ -26,6 +26,7 @@ from cleanyourphone_app.domain.models import ProbeData
 from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.services.backup import BackupStore
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.workers import BackgroundCall
 
@@ -294,7 +295,7 @@ class BackupPage(Page):
 
     def _render_wait(self) -> None:
         waiting = self._waiting and self.phone_busy_elsewhere()
-        self.wait_label.setText(self.tr("common.wait_phone"))
+        set_text(self.wait_label, self.tr("common.wait_phone"))
         self.wait_label.setAccessibleName(self.wait_label.text())
         self.wait_label.setVisible(waiting)
         self.retry_button.setEnabled(not self._busy and not self.phone_busy_elsewhere())
@@ -306,7 +307,7 @@ class BackupPage(Page):
             self.done_label.hide()
             self.path_caption.hide()
             self.path_label.hide()
-            self.busy_label.setText(self.tr("backup.running"))
+            set_text(self.busy_label, self.tr("backup.running"))
             self.busy_label.show()
             self.retry_button.hide()
         else:

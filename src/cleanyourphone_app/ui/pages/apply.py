@@ -60,6 +60,7 @@ from cleanyourphone_app.domain.batches import split_batches
 from cleanyourphone_app.domain.models import ProbeData
 from cleanyourphone_app.domain.session import SessionError
 from cleanyourphone_app.services.logging import LOGGER_NAME
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.pages.base import Page
 from cleanyourphone_app.ui.workers import BackgroundCall
 
@@ -381,7 +382,7 @@ class ApplyPage(Page):
             and session.verification == "documented"
         )
         self._batch_size = 1 if self._documented else 5
-        self.body_label.setText(self.tr(self._body_key()))
+        set_text(self.body_label, self.tr(self._body_key()))
         self._total_batches = self._count_batches()
         self._batch_index = 1
         self._fill_packages()
@@ -625,7 +626,7 @@ class ApplyPage(Page):
             else:
                 # The round goes on once this phone is back: not "no more".
                 text = f"{self.tr(key)} {self.tr('apply.restart_resume')}"
-        self.error_label.setText(text)
+        set_text(self.error_label, text)
         self.error_label.setAccessibleName(self.error_label.text())
 
     @property
@@ -789,7 +790,7 @@ class ApplyPage(Page):
             self._set_status("apply.stopping")
         elif progress.phase == "restarting":
             self._set_status("apply.restarting")
-            self.unlock_label.setText(self.tr("apply.restarting_unlock"))
+            set_text(self.unlock_label, self.tr("apply.restarting_unlock"))
             self.unlock_label.setAccessibleName(self.unlock_label.text())
             self.unlock_label.show()
 
@@ -823,7 +824,7 @@ class ApplyPage(Page):
             and session.verification == "documented"
         )
         self._batch_size = 1 if self._documented else 5
-        self.body_label.setText(self.tr(self._body_key()))
+        set_text(self.body_label, self.tr(self._body_key()))
         self._total_batches = self._count_batches()
         self._batch_index = 1
         self._fill_packages()
@@ -858,7 +859,8 @@ class ApplyPage(Page):
             return
         total = self._total_batches
         index = min(max(1, self._batch_index), total)
-        self.batch_label.setText(
+        set_text(
+            self.batch_label,
             self.tr("apply.batch_of", current=index, total=total)
         )
         self.batch_label.show()
@@ -879,14 +881,15 @@ class ApplyPage(Page):
             self.remaining_label.hide()
             self.undo_button.hide()
             self.stop_button.setEnabled(not self._stop_requested)
-            self.stop_button.setText(self.tr("apply.stop_after_batch"))
+            set_text(self.stop_button, self.tr("apply.stop_after_batch"))
             self.stop_button.show()
             self.status_label.show()
         else:
             self.stop_button.hide()
             if self._undo_offered():
                 self.undo_button.show()
-        self.apply_button.setText(
+        set_text(
+            self.apply_button,
             self.tr("apply.applying" if busy else "apply.start")
         )
         self._update_actions()
@@ -906,7 +909,8 @@ class ApplyPage(Page):
         restart_failed = self._restart_reason is not None
         locked = self._restart_reason == "locked"
         lost = restart_failed and not self._reconnected and not locked
-        self.reconnect_button.setText(
+        set_text(
+            self.reconnect_button,
             self.tr("apply.unlocked" if locked else "apply.reconnect")
         )
         self.reconnect_button.setVisible((lost or locked) and not self._busy)
@@ -925,7 +929,7 @@ class ApplyPage(Page):
         )
         elsewhere = self.phone_busy_elsewhere()
         self.apply_button.setEnabled(can_start and not elsewhere)
-        self.wait_label.setText(self.tr("common.wait_phone"))
+        set_text(self.wait_label, self.tr("common.wait_phone"))
         self.wait_label.setAccessibleName(self.wait_label.text())
         self.wait_label.setVisible(elsewhere and not self._started)
         self.stop_button.setEnabled(self._busy and not self._stop_requested)
@@ -940,7 +944,7 @@ class ApplyPage(Page):
             else ("apply.failed_ads" if self._ads_path else "apply.failed")
         )
         self._error_key = key
-        self.error_label.setText(self.tr(key))
+        set_text(self.error_label, self.tr(key))
         self.error_label.show()
 
         self.remaining_label.setText(
@@ -965,12 +969,12 @@ class ApplyPage(Page):
 
     def _show_error(self, key: str) -> None:
         self._error_key = key
-        self.error_label.setText(self.tr(key))
+        set_text(self.error_label, self.tr(key))
         self.error_label.show()
 
     def _clear_error(self) -> None:
         self._error_key = None
-        self.error_label.clear()
+        set_text(self.error_label, "")
         self.error_label.hide()
 
     # ----------------------------------------------------------------- reset
@@ -1021,7 +1025,7 @@ class ApplyPage(Page):
         self.package_list.clear()
         self.package_list.hide()
         self.packages_caption.hide()
-        self.apply_button.setText(self.tr("apply.start"))
+        set_text(self.apply_button, self.tr("apply.start"))
         self._render_batch()
         self._update_actions()
 

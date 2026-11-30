@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from cleanyourphone_app.domain.models import PlanRow
 from cleanyourphone_app.i18n.packages import PackageCatalog
+from cleanyourphone_app.ui.a11y import set_text
 
 _DEFAULT_LABELS: dict[str, str] = {
     "review.why": "Why",
@@ -249,7 +250,7 @@ class PackageRow(QFrame):
             text = self._tr("review.disable")
         else:
             text = self._tr("review.leave_as_is")
-        self.status_label.setText(text)
+        set_text(self.status_label, text)
 
     def _update_accessible_names(self, display_name: str) -> None:
         if display_name == self.row.package:

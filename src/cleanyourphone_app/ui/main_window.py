@@ -63,6 +63,7 @@ from cleanyourphone_app.services.updates import (
     download_update,
     launch_update_helper,
 )
+from cleanyourphone_app.ui.a11y import set_text
 from cleanyourphone_app.ui.dialogs import FeedbackDialog
 from cleanyourphone_app.ui.pages.ads_review import AdsReviewPage
 from cleanyourphone_app.ui.pages.apply import ApplyPage
@@ -994,7 +995,7 @@ class MainWindow(QMainWindow):
         if not parts:
             self.recheck_banner.hide()
             return
-        self.recheck_label.setText(" ".join(parts))
+        set_text(self.recheck_label, " ".join(parts))
         self.recheck_label.setAccessibleName(self.recheck_label.text())
         item = self._recheck_item
         if item is not None:
@@ -1003,11 +1004,11 @@ class MainWindow(QMainWindow):
                 "protected": "recheck.protected_action",
                 "reapply": "recheck.reenabled_action",
             }[item[0]]
-            self.recheck_button.setText(tr(action))
+            set_text(self.recheck_button, tr(action))
             self.recheck_button.setAccessibleName(self.recheck_button.text())
         self.recheck_button.setVisible(item is not None and not busy)
         self.recheck_button.setEnabled(not busy and not elsewhere)
-        self.recheck_dismiss_button.setText(
+        set_text(self.recheck_dismiss_button, 
             tr("recheck.later") if item is not None else tr("common.close")
         )
         self.recheck_dismiss_button.setAccessibleName(
