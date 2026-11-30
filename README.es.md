@@ -79,6 +79,20 @@ los paquetes pueden cambiar según región, operadora o actualización.
 - **Backup obligatorio.** Lista de paquetes, roles, ajustes y `getprop` antes del primer cambio.
 - **Revisa cada paquete.** `DISABLE`, `ASK`, `BLOCKED` y `SKIP`, con el motivo por el que está en la
   lista y qué se puede romper. Nada se desactiva sin una selección revisada.
+- **Revisar anuncios y spam en cualquier móvil compatible (0.4.0).** No hace falta un perfil
+  probado. La app lista las fuentes de anuncios y spam que encuentra en el móvil y, para cada marca,
+  enseña la guía propia de esa marca para desactivar los anuncios, con un botón **Abrir en el móvil**
+  que lleva a la pantalla de ajustes correcta. La página de comprobación añade pistas breves por
+  marca (por ejemplo, un segundo interruptor USB en algunos móviles).
+- **Silenciar notificaciones.** En Android 13 o superior la app desactiva las notificaciones de la
+  app que elijas y puede volver a activarlas. En Android 8 a 12 muestra los pasos «Lo haces tú en el
+  móvil».
+- **¿Algo no funciona?** Una búsqueda guiada desactiva los cambios en grupos pequeños y te pide
+  probar, hasta encontrar cuál causó el problema. Se puede retomar más tarde.
+- **Guardar y cargar una selección.** Guarda en un archivo los paquetes elegidos y cárgalos en otro
+  móvil o después de un reinicio de fábrica.
+- **Tras una actualización del sistema.** Un aviso al abrir la app te recuerda volver a comprobar,
+  porque una actualización puede reactivar apps desactivadas.
 - **Lotes y verificación.** Cinco paquetes por lote para un perfil `device`; uno por lote para un
   perfil `documented`, con una comprobación del móvil después de cada uno.
 - **Deshaz todo el journal.** Una sola acción restaura cada cambio que la app registró para ese móvil,

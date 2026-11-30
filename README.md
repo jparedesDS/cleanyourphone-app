@@ -78,6 +78,19 @@ can differ by region, carrier or update.
 - **Mandatory backup.** Package list, roles, settings and `getprop` before the first change.
 - **Review every package.** `DISABLE`, `ASK`, `BLOCKED` and `SKIP`, with why it is listed and what
   can break. Nothing is disabled without a reviewed selection.
+- **Review ads and spam on any supported phone (0.4.0).** No tested profile is needed. The app lists
+  ad and spam sources found on the phone, and for each brand it shows that brand's own ad-switch
+  guide with an **Open on the phone** button that jumps to the right settings screen. The
+  check page adds short brand hints (for example a second USB switch on some phones).
+- **Silence notifications.** On Android 13 and later the app turns off a chosen app's
+  notifications and can turn them back on. On Android 8 to 12 it shows "You do it on the phone"
+  steps instead.
+- **Something not working?** A guided search disables changes in small groups and asks you to
+  test, until it finds which one caused the problem. It can be resumed later.
+- **Save and load a selection.** Export your chosen packages to a file and load them on another
+  phone or after a reset.
+- **After a system update.** A banner at launch reminds you to re-check, because an update can
+  re-enable disabled apps.
 - **Batches and verification.** Five packages per batch for a `device` profile; one per batch for a
   `documented` profile, with a phone check after each one.
 - **Undo the whole journal.** One action restores every change the app recorded for that phone,
