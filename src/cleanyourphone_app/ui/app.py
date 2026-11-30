@@ -139,6 +139,9 @@ class AppContext:
     def __post_init__(self) -> None:
         if not self.adb_path:
             self.adb_path = self.settings.adb_path
+        self.package_names.use_catalog(
+            self.package_catalog, lambda: self.translator.language
+        )
 
     def read_cli_version(self) -> str | None:
         """Read the sidecar version once; safe to call from a worker thread.
@@ -248,7 +251,7 @@ def create_context(settings: Settings | None = None) -> AppContext:
 
     return AppContext(
         translator=Translator(language),
-        package_catalog=default_package_catalog(),
+        package_catalog=default_package_catalog(bundled_catalog_dir()),
         session=SessionController(),
         cli=CliClient(sidecar_command(), env=env),
         adb_locator=AdbLocator(),

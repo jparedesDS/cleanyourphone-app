@@ -298,3 +298,8 @@ def test_readmes_describe_the_search_and_the_banner_truthfully():
     assert "aparece un aviso solo si una actualización volvió a activar algo" in spanish
     assert "disables changes in small groups" not in english
     assert "desactiva los cambios en grupos" not in spanish
+
+
+def test_sidecar_build_stages_the_whole_catalog_folder_so_packages_json_ships():
+    script = (APP_ROOT / "scripts" / "build-cli-sidecar.ps1").read_text(encoding="utf-8")
+    assert "Copy-Item -Path $SourceCatalog -Destination $CatalogTarget -Recurse" in script

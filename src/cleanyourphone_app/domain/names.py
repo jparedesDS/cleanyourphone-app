@@ -10,7 +10,8 @@ its id: the app never invents a name.
 from __future__ import annotations
 
 import html
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from typing import Any
 
 from .models import AdsData
 
@@ -35,6 +36,13 @@ class PackageNames:
         self._names: dict[str, str] = {}
         self._weak: dict[str, str] = {}
         self.ads_loaded = False
+        self._catalog: Any = None
+        self._language: Callable[[], str] = lambda: "en"
+
+    def use_catalog(self, catalog: Any, language: Callable[[], str]) -> None:
+        """Fall back to the CLI catalog's names (in the current language)."""
+        self._catalog = catalog
+        self._language = language
 
     def remember_ads(self, ads: AdsData) -> None:
         if not isinstance(ads, AdsData):
@@ -58,7 +66,14 @@ class PackageNames:
             self._names[package] = name.strip()
 
     def name_for(self, package: str) -> str | None:
-        return self._names.get(package) or self._weak.get(package)
+        known = self._names.get(package)
+        if known:
+            return known
+        if self._catalog is not None:
+            name = self._catalog.name(package, self._language())
+            if name and name != package:
+                return name
+        return self._weak.get(package)
 
     def label(self, package: str) -> str:
         """Plain text: ``"Name (package)"``, or the id when the name is unknown."""

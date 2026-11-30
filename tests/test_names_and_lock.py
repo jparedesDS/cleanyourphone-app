@@ -57,3 +57,26 @@ def test_lock_has_one_owner_and_tells_listeners():
     del listener  # held weakly: a deleted page is simply dropped
     lock.acquire(a)
     assert seen == [True, False]
+
+
+def test_labels_use_catalog_name_es(tmp_path):
+    from cleanyourphone_app.i18n.packages import PackageCatalog, default_package_catalog
+    from cleanyourphone_app.i18n.translator import Translator
+    from cleanyourphone_app.ui.app import AppContext
+    import json
+
+    (tmp_path / "packages.json").write_text(
+        json.dumps({"schema": 1, "entries": [{
+            "package": "com.x", "name": {"en": "Thing", "es": "Cosa"},
+            "what": {"en": "w", "es": "q"}, "breaks": {"en": "b", "es": "r"}}]}),
+        encoding="utf-8",
+    )
+    catalog = PackageCatalog.with_cli_catalog(default_package_catalog(), tmp_path)
+    context = AppContext.fake(package_catalog=catalog, translator=Translator("es"))
+    names = context.package_names
+    assert names.label("com.x") == "Cosa (com.x)"
+    context.translator = Translator("en")
+    assert names.label("com.x") == "Thing (com.x)"
+    names.remember("com.x", "Galería")  # CLI ads rows still win
+    assert names.label("com.x") == "Galería (com.x)"
+    assert names.label("com.none") == "com.none"
