@@ -323,17 +323,18 @@
   "apply.silence_unknown": "No se pudo confirmar si estas apps quedaron silenciadas: {packages}. Revisa el móvil y usa Deshacer todo si algo cambió.",
   "done.count_ads": "Apps desactivadas: {disabled}. Apps silenciadas: {silenced}.",
   "done.manual_title": "Pasos que hiciste en el móvil",
-  "done.manual_how": "Abriste estas pantallas en el móvil. Si apagaste ahí sus notificaciones, la app no las cambió y Deshacer todo no las incluye. Para volver a activarlas: en el móvil, Ajustes > Aplicaciones > la app > Notificaciones, y enciende el interruptor.",
+  "done.manual_how": "Estos son los pasos en el móvil. Si apagaste ahí sus notificaciones, la app no las cambió y Deshacer todo no las incluye. Para volver a activarlas: en el móvil, Ajustes > Aplicaciones > la app > Notificaciones, y enciende el interruptor.",
   "ads_review.manual_only": "Aquí no hay nada que la app cambie; haz los pasos en el móvil. Pulsa «Abrir en el móvil» en cada fila y, cuando termines, pulsa Terminar.",
   "ads_review.finish": "Terminar",
   "apply.failed_ads": "Un lote falló. La app se detuvo y comprobó el móvil. Abajo ves lo que sigue cambiado.",
   "apply.state_unknown_ads": "No se pudo confirmar qué sigue cambiado en el móvil. Revisa el móvil y usa Deshacer todo si algo cambió.",
   "apply.rollback_verified_ads": "El lote falló, pero la comprobación no encontró apps de esta selección todavía cambiadas.",
   "apply.disabled_unknown": "No se pudo leer qué apps siguen desactivadas. Revisa el móvil y usa Deshacer todo si algo cambió.",
-  "apply.silence_regranted": "Las notificaciones de {packages} se volvieron a activar.",
+  "apply.silence_regranted": "La app no dejó silenciadas estas apps; sus notificaciones quedan como estaban: {packages}.",
   "done.failed_ads": "Un lote falló y el móvil puede haber quedado a medias. Revisa abajo lo que sigue cambiado y usa Deshacer todo si quieres volver atrás.",
   "done.body_manual_only": "La app no cambió nada en el móvil. Abajo tienes los pasos para hacer tú en el móvil.",
   "done.manual_opened": "• {name} ({package}): pantalla abierta en el móvil.",
   "done.manual_failed": "• {name} ({package}): no se pudo abrir. Hazlo tú: Ajustes > Aplicaciones > {name} > Notificaciones.",
-  "done.manual_pending": "• {name} ({package}): hazlo tú: Ajustes > Aplicaciones > {name} > Notificaciones."
+  "done.manual_pending": "• {name} ({package}): hazlo tú: Ajustes > Aplicaciones > {name} > Notificaciones.",
+  "done.count_ads_unconfirmed": "Apps desactivadas: {disabled}. Apps silenciadas: sin confirmar."
 }

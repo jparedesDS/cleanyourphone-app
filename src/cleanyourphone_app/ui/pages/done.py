@@ -412,10 +412,16 @@ class DonePage(Page):
             self._hide_bench()
             return
         if ads:
-            # Silenced counts only what the journal confirms for this run.
+            # Silenced counts only what the journal confirms for this run;
+            # when the read-back failed it is "unconfirmed", never a zero.
+            key = (
+                "done.count_ads_unconfirmed"
+                if result.silence_unconfirmed
+                else "done.count_ads"
+            )
             self.count_label.setText(
                 self.tr(
-                    "done.count_ads",
+                    key,
                     disabled=len(summary.disabled),
                     silenced=len(summary.silenced),
                 )
@@ -484,8 +490,13 @@ class DonePage(Page):
             self.status_label.show()
             self.summary_warning_label.hide()
             self.error_label.hide()
-            self.remaining_caption.hide()
-            self.remaining_label.hide()
+            if ads and (result.silence_unconfirmed or result.disabled_unknown):
+                # A stop is not a clean state when the phone could not be
+                # read back: keep the unknown lines in view.
+                self._render_remaining(result)
+            else:
+                self.remaining_caption.hide()
+                self.remaining_label.hide()
 
     def _render_remaining(self, result: ApplyResult) -> None:
         self.remaining_caption.setText(self.tr("done.remaining_caption"))

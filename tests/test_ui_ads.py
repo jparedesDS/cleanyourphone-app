@@ -477,7 +477,8 @@ def test_apply_stops_on_the_first_failed_batch_and_shows_what_remains(qtbot):
         "com.ads.s4 (Deshacer todo las incluye)."
     ) in text
     assert (
-        "Las notificaciones de com.ads.s5, com.ads.s6 se volvieron a activar."
+        "La app no dejó silenciadas estas apps; sus notificaciones quedan como "
+        "estaban: com.ads.s5, com.ads.s6."
     ) in text
     assert "No se pudo confirmar" not in text
     assert page.error_label.text().startswith("Un lote falló.")
@@ -575,7 +576,7 @@ def test_done_lists_manual_steps_apart_with_how_to_turn_them_back_on(qtbot):
     ) in listed
     how = page.manual_how_label.text()
     assert how.startswith(
-        "Abriste estas pantallas en el móvil. Si apagaste ahí sus notificaciones, "
+        "Estos son los pasos en el móvil. Si apagaste ahí sus notificaciones, "
         "la app no las cambió y Deshacer todo no las incluye. Para volver a activarlas:"
     )
     assert "Notificaciones" in page.manual_how_label.text()
@@ -686,7 +687,7 @@ def test_unreadable_disabled_list_is_always_said_even_with_silence_lines(qtbot):
     text = page.remaining_label.text()
     assert "No se pudo leer qué apps siguen desactivadas." in text
     assert "Siguen silenciadas: com.ads.s0" in text
-    assert "se volvieron a activar" in text
+    assert "La app no dejó silenciadas estas apps" in text
 
 
 def test_silence_read_back_failure_keeps_a_state_unknown_line_on_done(qtbot):
@@ -707,7 +708,9 @@ def test_silence_read_back_failure_keeps_a_state_unknown_line_on_done(qtbot):
     page.apply()
     wait_done(qtbot, page)
 
-    assert done.count_label.text() == "Apps desactivadas: 0. Apps silenciadas: 0."
+    assert done.count_label.text() == (
+        "Apps desactivadas: 0. Apps silenciadas: sin confirmar."
+    )
     assert done.remaining_label.isVisibleTo(done) is True
     assert "No se pudo confirmar si estas apps quedaron silenciadas: com.ads.s0" in (
         done.remaining_label.text()
@@ -834,3 +837,74 @@ def test_window_shows_a_manual_only_finish_on_done(qtbot):
     assert window.done_page.summary is summary
     assert window.current_page_name == "done"
     assert window.current_step == "done"
+
+
+def test_stopped_ads_run_keeps_unknowns_visible_and_never_a_confirmed_zero(qtbot):
+    context = ready_context(
+        [("com.ads.d0", "disable"), ("com.ads.s0", "silence")]
+    )
+    done = DonePage(context, controller=FakeUndo())
+    qtbot.addWidget(done)
+    result = ApplyResult(
+        completed=False,
+        failed_batch=None,
+        disabled_unknown=True,
+        silence_unconfirmed=("com.ads.s0",),
+    )
+
+    done.show_summary(
+        ApplySummary(
+            result=result,
+            applied=("com.ads.d0",),
+            selected=("com.ads.d0", "com.ads.s0"),
+            stopped=True,
+            path="ads",
+            disabled=("com.ads.d0",),
+        )
+    )
+    done.show()
+
+    assert done.status_label.text().startswith("Te detuviste")
+    assert done.remaining_caption.isVisibleTo(done) is True
+    assert done.remaining_label.isVisibleTo(done) is True
+    text = done.remaining_label.text()
+    assert "No se pudo leer qué apps siguen desactivadas." in text
+    assert "No se pudo confirmar si estas apps quedaron silenciadas: com.ads.s0" in text
+    assert done.count_label.text() == (
+        "Apps desactivadas: 1. Apps silenciadas: sin confirmar."
+    )
+
+
+def test_stopped_ads_run_without_unknowns_hides_the_remaining_block(qtbot):
+    context = ready_context([("com.ads.d0", "disable")])
+    done = DonePage(context, controller=FakeUndo())
+    qtbot.addWidget(done)
+    done.show_summary(
+        ApplySummary(
+            result=ApplyResult(completed=False, failed_batch=None),
+            applied=("com.ads.d0",),
+            selected=("com.ads.d0",),
+            stopped=True,
+            path="ads",
+            disabled=("com.ads.d0",),
+        )
+    )
+    done.show()
+
+    assert done.remaining_label.isVisibleTo(done) is False
+    assert done.count_label.text() == "Apps desactivadas: 1. Apps silenciadas: 0."
+
+
+def test_regranted_wording_is_true_for_every_case_in_english(qtbot):
+    from cleanyourphone_app.ui.pages.apply import remaining_text
+
+    tr = Translator("en").tr
+    text = remaining_text(
+        tr,
+        ApplyResult(completed=False, failed_batch=("a",), regranted=("a",)),
+        ads=True,
+    )
+    assert text == (
+        "The app did not leave these apps silenced; their notifications are "
+        "as they were: a."
+    )

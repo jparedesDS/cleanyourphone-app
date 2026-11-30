@@ -323,17 +323,18 @@
   "apply.silence_unknown": "Could not confirm whether these apps were silenced: {packages}. Check the phone and use Undo all if something changed.",
   "done.count_ads": "Apps disabled: {disabled}. Apps silenced: {silenced}.",
   "done.manual_title": "Steps you did on the phone",
-  "done.manual_how": "You opened these screens on the phone. If you turned their notifications off there, the app did not change them and Undo all does not include them. To turn them back on: on the phone, Settings > Apps > the app > Notifications, and switch it on.",
+  "done.manual_how": "These are the steps on the phone. If you turned their notifications off there, the app did not change them and Undo all does not include them. To turn them back on: on the phone, Settings > Apps > the app > Notifications, and switch it on.",
   "ads_review.manual_only": "There is nothing here for the app to change; do the steps on the phone. Tap “Open on the phone” on each row and, when you are done, tap Finish.",
   "ads_review.finish": "Finish",
   "apply.failed_ads": "A batch failed. The app stopped and checked the phone. Below is what is still changed.",
   "apply.state_unknown_ads": "Could not confirm what is still changed on the phone. Check the phone and use Undo all if something changed.",
   "apply.rollback_verified_ads": "The batch failed, but the check found no app from this selection still changed.",
   "apply.disabled_unknown": "Could not read which apps are still disabled. Check the phone and use Undo all if something changed.",
-  "apply.silence_regranted": "Notifications for {packages} were turned back on.",
+  "apply.silence_regranted": "The app did not leave these apps silenced; their notifications are as they were: {packages}.",
   "done.failed_ads": "A batch failed and the phone may be half done. Check below what is still changed and use Undo all if you want to go back.",
   "done.body_manual_only": "The app changed nothing on the phone. Below are the steps to do yourself on the phone.",
   "done.manual_opened": "• {name} ({package}): screen opened on the phone.",
   "done.manual_failed": "• {name} ({package}): could not be opened. Do it yourself: Settings > Apps > {name} > Notifications.",
-  "done.manual_pending": "• {name} ({package}): do it yourself: Settings > Apps > {name} > Notifications."
+  "done.manual_pending": "• {name} ({package}): do it yourself: Settings > Apps > {name} > Notifications.",
+  "done.count_ads_unconfirmed": "Apps disabled: {disabled}. Apps silenced: unconfirmed."
 }
